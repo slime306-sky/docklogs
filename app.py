@@ -40,6 +40,7 @@ def load_services() -> list[dict]:
 
 SERVICE_LIST = load_services()
 SERVICES = {s["id"]: s["container"] for s in SERVICE_LIST}
+SERVICE_FILTERS = {s["id"]: re.compile(s["filter"], re.I) for s in SERVICE_LIST if s.get("filter")}
 REPO_DIRS = {s["id"]: s["dir"] for s in SERVICE_LIST if s.get("dir")}
 PATH_PREFIXES = [(s["id"], s["path_prefix"].rstrip("/")) for s in SERVICE_LIST if s.get("path_prefix")]
 
@@ -293,14 +294,21 @@ def get_status() -> dict:
 
 
 def get_logs(service: str, tail: int = 200) -> list[dict]:
-    targets = list(SERVICES.items()) if service == "all" else [(service, SERVICES[service])]
+    if service == "all":
+        targets = [(s["id"], s["container"]) for s in SERVICE_LIST if not s.get("filter")]
+    else:
+        targets = [(service, SERVICES[service])]
     timings = get_caddy_timings(tail=max(300, tail * 2))
     entries = []
     for key, cname in targets:
+        flt = SERVICE_FILTERS.get(key)
+        fetch_tail = max(tail * 4, 500) if flt else tail
         try:
-            raw = docker_get(f"/containers/{cname}/logs?stdout=1&stderr=1&tail={tail}&timestamps=1")
+            raw = docker_get(f"/containers/{cname}/logs?stdout=1&stderr=1&tail={fetch_tail}&timestamps=1")
             for line in demux_docker_logs(raw):
                 ts, _, msg = line.partition(" ")
+                if flt and not flt.search(msg):
+                    continue
                 m = REQ_RE.search(msg)
                 ms = None
                 if m:
@@ -319,13 +327,14 @@ def get_logs(service: str, tail: int = 200) -> list[dict]:
                     if best is not None:
                         best["used"] = True
                         ms = best["ms"]
+                status = int(m.group(3)) if m else (500 if ("ERROR:" in msg or "Traceback" in msg or "failure" in msg.lower()) else None)
                 entries.append(
                     {
                         "ts": ts,
                         "service": key,
                         "msg": msg,
                         "is_req": bool(m),
-                        "status": int(m.group(3)) if m else None,
+                        "status": status,
                         "ms": ms,
                     }
                 )
@@ -421,6 +430,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 <script>
   const base = location.pathname.replace(/\/$/, '');
   const PALETTE = ['#60a5fa', '#c084fc', '#34d399', '#f472b6', '#fbbf24', '#38bdf8'];
+  const REPO_SVCS = new Set(__REPO_SVCS__);
   const svcColor = {};
   __SVC_IDS__.forEach((id, idx) => { svcColor[id] = PALETTE[idx % PALETTE.length]; });
 
@@ -458,7 +468,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     const deployBtn = document.getElementById('deployBtn');
     const filesBtn = document.getElementById('filesBtn');
     const st = document.getElementById('deployStatus');
-    if (svc === 'all') {
+    if (svc === 'all' || !REPO_SVCS.has(svc)) {
       deployBtn.style.display = 'none';
       filesBtn.style.display = 'none';
       if (filesOpen) toggleFiles(false);
@@ -622,6 +632,7 @@ def render_html() -> bytes:
         HTML_TEMPLATE.replace("__TITLE__", TITLE)
         .replace("__TABS__", tabs)
         .replace("__SVC_IDS__", json.dumps([s["id"] for s in SERVICE_LIST]))
+        .replace("__REPO_SVCS__", json.dumps(list(REPO_DIRS.keys())))
     )
     return html.encode("utf-8")
 
