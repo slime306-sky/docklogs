@@ -1,5 +1,6 @@
 import http.client
 import json
+import mimetypes
 import os
 import re
 import socket
@@ -7,6 +8,7 @@ import subprocess
 import threading
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 WORKSPACE = os.environ.get("WORKSPACE", "/workspace")
@@ -14,6 +16,7 @@ CADDY_CONTAINER = os.environ.get("CADDY_CONTAINER", "").strip()
 TITLE = os.environ.get("TITLE", "logs")
 PORT = int(os.environ.get("PORT", "8000"))
 GH_TOKEN_FILE = os.environ.get("GH_TOKEN_FILE", "").strip()
+STATIC_DIR = Path(__file__).parent / "static"
 
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "node_modules"}
 REQ_RE = re.compile(r'"(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\s+([^"]+)\s+HTTP/[^"]+"\s+(\d{3})')
@@ -351,477 +354,6 @@ def get_logs_multi(service_ids: list[str], tail: int = 200) -> list[dict]:
     return entries[-tail:]
 
 
-HTML_TEMPLATE = r"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>__TITLE__</title>
-<style>
-  :root {
-    --bg: #090b0f;
-    --panel: #10141b;
-    --panel-2: #161b24;
-    --border: #222936;
-    --border-hi: #344054;
-    --text: #e2e8f0;
-    --muted: #8b95a7;
-    --dim: #5c6678;
-    --accent: #38bdf8;
-    --green: #4ade80;
-    --yellow: #facc15;
-    --red: #f87171;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: var(--bg); color: var(--text); font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-height: 100vh; }
-  header { position: sticky; top: 0; z-index: 20; background: rgba(9, 11, 15, 0.94); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; }
-  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .brand { font-weight: 700; color: #fff; letter-spacing: 0.3px; margin-right: 4px; display: flex; align-items: center; gap: 6px; }
-  .brand-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: #1e293b; color: var(--accent); border: 1px solid #2b3b52; }
-  .tabs { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-  button, select, a.nav { background: var(--panel); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; transition: all .12s ease; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; }
-  button:hover, a.nav:hover, select:hover { color: #fff; border-color: var(--border-hi); background: var(--panel-2); }
-  button:disabled { opacity: 0.4; cursor: not-allowed; }
-  button.active { background: #e2e8f0; color: #090b0f; border-color: #e2e8f0; font-weight: 600; }
-  button.multi-on { background: #0f2942; color: var(--accent); border-color: #2563eb; }
-  button.deploy { color: #7dd3fc; border-color: #1e3a5f; background: #0c192c; }
-  button.deploy:hover:not(:disabled) { background: #122845; border-color: #38bdf8; color: #fff; }
-  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #475569; flex-shrink: 0; }
-  .dot.running { background: #22c55e; box-shadow: 0 0 6px #22c55e88; }
-  .dot.exited, .dot.restarting, .dot.missing { background: #ef4444; box-shadow: 0 0 6px #ef444488; }
-  .lvl-pills { display: flex; gap: 4px; }
-  .lvl-pills button { padding: 3px 8px; font-size: 11.5px; }
-  .lvl-pills button.active.err { background: #451a1a; color: #fecaca; border-color: #ef4444; }
-  .lvl-pills button.active.warn { background: #422006; color: #fde68a; border-color: #eab308; }
-  .lvl-pills button.active.ok { background: #052e16; color: #bbf7d0; border-color: #22c55e; }
-  input[type=text] { background: var(--panel); color: #fff; border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font: inherit; width: 200px; }
-  input[type=text]:focus, select:focus { outline: none; border-color: var(--accent); }
-  label.chk { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); cursor: pointer; user-select: none; font-size: 12px; padding: 2px 4px; }
-  label.chk:hover { color: #fff; }
-  .spacer { flex: 1; }
-  #deployStatus { color: var(--accent); font-size: 12px; }
-  #meta { color: var(--muted); font-size: 12px; }
-  main { padding: 8px 14px 48px; user-select: text; -webkit-user-select: text; }
-  .row { display: flex; gap: 10px; padding: 3px 6px; border-radius: 4px; border-bottom: 1px solid #131720; white-space: pre-wrap; word-break: break-word; cursor: pointer; align-items: baseline; }
-  .row:hover { background: #121722; }
-  .row.nowrap { white-space: pre; overflow-x: auto; word-break: normal; }
-  .ts { color: var(--dim); flex-shrink: 0; font-size: 11.5px; }
-  .svc { min-width: 68px; flex-shrink: 0; text-transform: uppercase; font-weight: 600; font-size: 11.5px; }
-  .ms { width: 58px; flex-shrink: 0; text-align: right; color: var(--dim); font-size: 11.5px; }
-  .ms.fast { color: var(--green); }
-  .ms.med { color: var(--yellow); }
-  .ms.slow { color: var(--red); font-weight: 600; }
-  .msg { color: var(--text); flex: 1; min-width: 0; }
-  .s2 { color: var(--green); }
-  .s4 { color: var(--yellow); }
-  .s5 { color: var(--red); }
-  .empty { padding: 36px; text-align: center; color: var(--dim); }
-  #filesPanel { display: none; border-bottom: 1px solid var(--border); background: #0c0f15; height: 58vh; }
-  #filesPanel.open { display: flex; }
-  #fileList { width: 280px; border-right: 1px solid var(--border); overflow-y: auto; padding: 8px; flex-shrink: 0; }
-  #fileFilter { width: 100%; margin-bottom: 8px; }
-  .fitem { padding: 4px 8px; border-radius: 4px; cursor: pointer; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .fitem:hover { background: var(--panel-2); color: #fff; }
-  .fitem.active { background: #1e293b; color: #fff; }
-  #fileViewWrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  #fileBar { padding: 6px 12px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  #fileBarActions { display: flex; gap: 6px; }
-  #fileContent { flex: 1; overflow: auto; padding: 12px; color: var(--text); white-space: pre; tab-size: 4; }
-  #jumpBottom { position: fixed; bottom: 18px; right: 18px; z-index: 30; display: none; background: #1e293b; color: #fff; border: 1px solid #38bdf8; border-radius: 999px; padding: 6px 14px; box-shadow: 0 6px 20px #00000088; }
-  #jumpBottom.show { display: inline-flex; }
-  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #1e293b; color: #fff; border: 1px solid var(--border-hi); border-radius: 6px; padding: 6px 14px; font-size: 12px; display: none; z-index: 40; }
-  #toast.show { display: block; }
-  @media (max-width: 720px) {
-    #filesPanel.open { flex-direction: column; height: 75vh; }
-    #fileList { width: 100%; height: 180px; border-right: none; border-bottom: 1px solid var(--border); }
-    input[type=text] { width: 140px; }
-  }
-</style>
-</head>
-<body>
-<header>
-  <div class="bar">
-    <span class="brand">__TITLE__ <span class="brand-badge" id="modeBadge">ALL</span></span>
-    <div class="tabs" id="tabs">
-      <button data-svc="all" class="active">all</button>
-      __TABS__
-    </div>
-    <button id="multiBtn" title="Toggle multi-service selection (or Ctrl+click any service)">multi</button>
-    <div class="spacer"></div>
-    <a class="nav" href="/portal">portal</a>
-    <a class="nav" href="/admin/db/">db</a>
-    <a class="nav" href="/admin">admin</a>
-  </div>
-  <div class="bar">
-    <input id="q" type="text" placeholder="filter logs... (/ to focus)">
-    <div class="lvl-pills" id="lvlPills">
-      <button data-lvl="all" class="active">all</button>
-      <button data-lvl="err" class="err">errors</button>
-      <button data-lvl="warn" class="warn">4xx</button>
-      <button data-lvl="ok" class="ok">2xx</button>
-      <button data-lvl="slow" class="err">slow &gt;500ms</button>
-    </div>
-    <select id="tailSel" title="Lines to fetch">
-      <option value="100">100 lines</option>
-      <option value="250" selected>250 lines</option>
-      <option value="500">500 lines</option>
-      <option value="1000">1000 lines</option>
-    </select>
-    <label class="chk"><input id="reqOnly" type="checkbox"> requests</label>
-    <label class="chk"><input id="timing" type="checkbox" checked> speed</label>
-    <label class="chk"><input id="wrapChk" type="checkbox" checked> wrap</label>
-    <label class="chk"><input id="live" type="checkbox" checked> live</label>
-    <button id="refresh">refresh</button>
-    <button id="copyLogs">copy</button>
-    <button id="dlLogs">save .log</button>
-    <button id="filesBtn" style="display:none">files</button>
-    <button id="deployBtn" class="deploy" style="display:none">pull &amp; deploy</button>
-    <span id="deployStatus"></span>
-    <div class="spacer"></div>
-    <span id="meta"></span>
-  </div>
-</header>
-<section id="filesPanel">
-  <div id="fileList">
-    <input id="fileFilter" type="text" placeholder="find file...">
-    <div id="fileItems"></div>
-  </div>
-  <div id="fileViewWrap">
-    <div id="fileBar"><span id="filePath">select a file</span><div id="fileBarActions"><button id="copyFile">copy</button><button id="closeFiles">close</button></div></div>
-    <pre id="fileContent"></pre>
-  </div>
-</section>
-<main id="logs"></main>
-<button id="jumpBottom">↓ bottom</button>
-<div id="toast"></div>
-<script>
-  const base = location.pathname.replace(/\/$/, '');
-  const PALETTE = ['#60a5fa', '#c084fc', '#34d399', '#f472b6', '#fbbf24', '#38bdf8', '#fb7185', '#a3e635'];
-  const ALL_SVCS = __SVC_IDS__;
-  const REPO_SVCS = new Set(__REPO_SVCS__);
-  const svcColor = {};
-  ALL_SVCS.forEach((id, idx) => { svcColor[id] = PALETTE[idx % PALETTE.length]; });
-
-  const urlParams = new URLSearchParams(location.search);
-  const initSvcs = urlParams.get('services') || urlParams.get('service') || localStorage.getItem('logs_svcs') || 'all';
-
-  let selectedSvcs = initSvcs === 'all'
-    ? new Set(['all'])
-    : new Set(initSvcs.split(',').map(s => s.trim()).filter(s => ALL_SVCS.includes(s)));
-  if (!selectedSvcs.size) selectedSvcs = new Set(['all']);
-
-  let multiMode = selectedSvcs.size > 1 && !selectedSvcs.has('all');
-  let lvlFilter = 'all';
-  let timer = null;
-  let filesOpen = false;
-  let cachedFiles = [];
-  let activeFile = '';
-  let lastRows = [];
-  let toastTimer = null;
-
-  const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-  const fmtTs = ts => {
-    if (!ts) return '';
-    const d = new Date(ts);
-    return isNaN(d) ? ts.slice(11, 19) : d.toLocaleTimeString('en-GB', { hour12: false });
-  };
-  const fmtMs = ms => ms == null ? '' : (ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : Math.round(ms) + 'ms');
-
-  function showToast(msg) {
-    const t = document.getElementById('toast');
-    t.textContent = msg;
-    t.classList.add('show');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('show'), 1400);
-  }
-
-  async function copyText(text, btn) {
-    if (!text) return;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
-    if (btn) {
-      const prev = btn.textContent;
-      btn.textContent = 'copied';
-      setTimeout(() => { btn.textContent = prev; }, 1100);
-    }
-    showToast('copied to clipboard');
-  }
-
-  function singleSvc() {
-    if (selectedSvcs.has('all') || selectedSvcs.size !== 1) return null;
-    return [...selectedSvcs][0];
-  }
-
-  function syncSelectionUI() {
-    const isAll = selectedSvcs.has('all');
-    document.querySelectorAll('#tabs button[data-svc]').forEach(b => {
-      const id = b.dataset.svc;
-      b.classList.toggle('active', isAll ? id === 'all' : selectedSvcs.has(id));
-    });
-    document.getElementById('multiBtn').classList.toggle('multi-on', multiMode);
-    const label = isAll ? 'ALL' : [...selectedSvcs].map(s => s.toUpperCase()).join(' + ');
-    document.getElementById('modeBadge').textContent = label;
-    localStorage.setItem('logs_svcs', isAll ? 'all' : [...selectedSvcs].join(','));
-    const nextUrl = isAll ? location.pathname : `${location.pathname}?services=${encodeURIComponent([...selectedSvcs].join(','))}`;
-    history.replaceState(null, '', nextUrl);
-  }
-
-  function updateSvcButtons(d) {
-    const deployBtn = document.getElementById('deployBtn');
-    const filesBtn = document.getElementById('filesBtn');
-    const st = document.getElementById('deployStatus');
-    const one = singleSvc();
-    if (!one || !REPO_SVCS.has(one)) {
-      deployBtn.style.display = 'none';
-      filesBtn.style.display = 'none';
-      if (filesOpen) toggleFiles(false);
-    } else {
-      deployBtn.style.display = '';
-      filesBtn.style.display = '';
-      deployBtn.textContent = `pull & deploy ${one}`;
-      deployBtn.disabled = !!(d && d.running);
-      filesBtn.classList.toggle('active', filesOpen);
-    }
-    if (d && d.status && d.status !== 'idle') {
-      st.textContent = d.status;
-      st.title = d.output || '';
-    } else {
-      st.textContent = '';
-    }
-  }
-
-  async function loadFiles() {
-    const one = singleSvc();
-    if (!one) return;
-    const r = await fetch(`${base}/api/files?service=${one}`);
-    const data = await r.json();
-    cachedFiles = data.files || [];
-    renderFileList();
-  }
-
-  function renderFileList() {
-    const q = document.getElementById('fileFilter').value.trim().toLowerCase();
-    const list = q ? cachedFiles.filter(f => f.toLowerCase().includes(q)) : cachedFiles;
-    document.getElementById('fileItems').innerHTML = list
-      .map(f => `<div class="fitem ${f === activeFile ? 'active' : ''}" data-path="${esc(f)}">${esc(f)}</div>`)
-      .join('');
-  }
-
-  async function openFile(path) {
-    const one = singleSvc();
-    if (!one) return;
-    activeFile = path;
-    renderFileList();
-    document.getElementById('filePath').textContent = `${one}/${path}`;
-    document.getElementById('fileContent').textContent = 'loading...';
-    const r = await fetch(`${base}/api/file?service=${one}&path=${encodeURIComponent(path)}`);
-    const data = await r.json();
-    document.getElementById('fileContent').textContent = data.content ?? data.error ?? '';
-  }
-
-  function toggleFiles(force) {
-    filesOpen = typeof force === 'boolean' ? force : !filesOpen;
-    document.getElementById('filesPanel').classList.toggle('open', filesOpen);
-    document.getElementById('filesBtn').classList.toggle('active', filesOpen);
-    if (filesOpen) loadFiles();
-  }
-
-  async function load() {
-    try {
-      const tail = document.getElementById('tailSel').value;
-      const svcsParam = selectedSvcs.has('all') ? 'all' : [...selectedSvcs].join(',');
-      const r = await fetch(`${base}/api/logs?services=${encodeURIComponent(svcsParam)}&tail=${tail}`);
-      const data = await r.json();
-      for (const [k, v] of Object.entries(data.status || {})) {
-        const el = document.getElementById('dot-' + k);
-        if (el) { el.className = 'dot ' + (v.state || ''); el.title = v.status || v.state; }
-      }
-      updateSvcButtons(data.deploy);
-      const q = document.getElementById('q').value.trim().toLowerCase();
-      const reqOnly = document.getElementById('reqOnly').checked;
-      const showTiming = document.getElementById('timing').checked;
-      const wrap = document.getElementById('wrapChk').checked;
-      const rows = (data.logs || []).filter(e => {
-        if (reqOnly && !e.is_req) return false;
-        if (lvlFilter === 'err' && !(e.status >= 500 || /error|exception|traceback/i.test(e.msg))) return false;
-        if (lvlFilter === 'warn' && !(e.status >= 400 && e.status < 500)) return false;
-        if (lvlFilter === 'ok' && !(e.status >= 200 && e.status < 300)) return false;
-        if (lvlFilter === 'slow' && !(e.ms != null && e.ms >= 500)) return false;
-        if (q && !(e.msg.toLowerCase().includes(q) || e.service.includes(q))) return false;
-        return true;
-      });
-      const timed = rows.map(e => e.ms).filter(v => v != null);
-      const avg = timed.length ? Math.round(timed.reduce((a, b) => a + b, 0) / timed.length) : null;
-      const errCount = rows.filter(e => e.status >= 500).length;
-
-      const out = document.getElementById('logs');
-      lastRows = rows;
-      const sel = window.getSelection();
-      const hasSelection = sel && sel.toString().length > 0 && out.contains(sel.anchorNode);
-      if (!hasSelection) {
-        const atBottom = (window.innerHeight + window.scrollY) >= document.body.offsetHeight - 50;
-        const html = rows.length
-          ? rows.map((e, i) => {
-              let cls = 'msg';
-              if (e.status >= 500) cls += ' s5';
-              else if (e.status >= 400) cls += ' s4';
-              else if (e.status >= 200) cls += ' s2';
-              let msHtml = '';
-              if (showTiming) {
-                let mcls = 'ms';
-                if (e.ms != null) mcls += e.ms >= 1000 ? ' slow' : (e.ms >= 200 ? ' med' : ' fast');
-                msHtml = `<span class="${mcls}">${fmtMs(e.ms)}</span>`;
-              }
-              const color = svcColor[e.service] || '#888';
-              return `<div class="row ${wrap ? '' : 'nowrap'}" data-idx="${i}"><span class="ts">${fmtTs(e.ts)}</span><span class="svc" style="color:${color}">${esc(e.service)}</span>${msHtml}<span class="${cls}">${esc(e.msg)}</span></div>`;
-            }).join('')
-          : '<div class="empty">No matching log lines for current selection/filter.</div>';
-        if (out.innerHTML !== html) {
-          out.innerHTML = html;
-          if (atBottom) window.scrollTo(0, document.body.scrollHeight);
-        }
-      }
-      const parts = [`${rows.length} lines`];
-      if (errCount) parts.push(`${errCount} errors`);
-      if (showTiming && avg != null) parts.push(`avg ${avg}ms`);
-      document.getElementById('meta').textContent = parts.join(' · ');
-    } catch (e) {
-      document.getElementById('meta').textContent = 'offline';
-    }
-  }
-
-  document.getElementById('deployBtn').onclick = async () => {
-    const one = singleSvc();
-    if (!one) return;
-    document.getElementById('deployBtn').disabled = true;
-    document.getElementById('deployStatus').textContent = `starting ${one}...`;
-    await fetch(`${base}/api/deploy?service=${one}`, { method: 'POST' });
-    load();
-  };
-
-  const formatRowsText = () => lastRows.map(e => `${fmtTs(e.ts)} ${e.service.toUpperCase()} ${e.ms != null ? fmtMs(e.ms) + ' ' : ''}${e.msg}`).join('\n');
-
-  document.getElementById('copyLogs').onclick = () => copyText(formatRowsText(), document.getElementById('copyLogs'));
-  document.getElementById('dlLogs').onclick = () => {
-    const text = formatRowsText();
-    if (!text) return;
-    const blob = new Blob([text], { type: 'text/plain' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${selectedSvcs.has('all') ? 'all' : [...selectedSvcs].join('-')}-logs.log`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
-  document.getElementById('copyFile').onclick = () => copyText(document.getElementById('fileContent').textContent, document.getElementById('copyFile'));
-
-  document.getElementById('logs').onclick = e => {
-    if (window.getSelection()?.toString()) return;
-    const row = e.target.closest('.row[data-idx]');
-    if (!row) return;
-    const item = lastRows[Number(row.dataset.idx)];
-    if (item) copyText(`${fmtTs(item.ts)} ${item.service.toUpperCase()} ${item.msg}`);
-  };
-
-  document.getElementById('filesBtn').onclick = () => toggleFiles();
-  document.getElementById('closeFiles').onclick = () => toggleFiles(false);
-  document.getElementById('fileFilter').oninput = renderFileList;
-  document.getElementById('fileItems').onclick = e => {
-    const item = e.target.closest('.fitem[data-path]');
-    if (item) openFile(item.dataset.path);
-  };
-
-  document.getElementById('multiBtn').onclick = () => {
-    multiMode = !multiMode;
-    if (!multiMode && selectedSvcs.size > 1) {
-      selectedSvcs = new Set([[...selectedSvcs][0]]);
-    }
-    syncSelectionUI();
-    load();
-  };
-
-  document.getElementById('tabs').onclick = e => {
-    const btn = e.target.closest('button[data-svc]');
-    if (!btn) return;
-    const id = btn.dataset.svc;
-    if (id === 'all') {
-      selectedSvcs = new Set(['all']);
-      multiMode = false;
-    } else if (multiMode || e.ctrlKey || e.metaKey) {
-      multiMode = true;
-      selectedSvcs.delete('all');
-      if (selectedSvcs.has(id)) {
-        selectedSvcs.delete(id);
-        if (!selectedSvcs.size) { selectedSvcs.add('all'); multiMode = false; }
-      } else {
-        selectedSvcs.add(id);
-      }
-    } else {
-      selectedSvcs = new Set([id]);
-    }
-    activeFile = '';
-    document.getElementById('filePath').textContent = 'select a file';
-    document.getElementById('fileContent').textContent = '';
-    syncSelectionUI();
-    if (filesOpen && singleSvc()) loadFiles();
-    load();
-  };
-
-  document.getElementById('lvlPills').onclick = e => {
-    const btn = e.target.closest('button[data-lvl]');
-    if (!btn) return;
-    lvlFilter = btn.dataset.lvl;
-    document.querySelectorAll('#lvlPills button').forEach(b => b.classList.toggle('active', b === btn));
-    load();
-  };
-
-  document.getElementById('q').oninput = load;
-  document.getElementById('tailSel').onchange = load;
-  document.getElementById('reqOnly').onchange = load;
-  document.getElementById('timing').onchange = load;
-  document.getElementById('wrapChk').onchange = load;
-  document.getElementById('refresh').onclick = load;
-  document.getElementById('live').onchange = e => {
-    if (e.target.checked) timer = setInterval(load, 3000);
-    else clearInterval(timer);
-  };
-
-  const jumpBtn = document.getElementById('jumpBottom');
-  window.addEventListener('scroll', () => {
-    const farUp = (document.body.offsetHeight - (window.innerHeight + window.scrollY)) > 200;
-    jumpBtn.classList.toggle('show', farUp);
-  });
-  jumpBtn.onclick = () => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
-
-  document.addEventListener('keydown', e => {
-    if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
-      e.preventDefault();
-      document.getElementById('q').focus();
-    } else if (e.key === 'Escape' && document.activeElement === document.getElementById('q')) {
-      document.getElementById('q').value = '';
-      document.getElementById('q').blur();
-      load();
-    }
-  });
-
-  syncSelectionUI();
-  load();
-  timer = setInterval(load, 3000);
-</script>
-</body>
-</html>
-"""
-
-
 def _allowed_services(headers) -> tuple[list[dict], bool]:
     role = (headers.get("X-Auth-Role") or "").strip().lower()
     raw_perms = headers.get("X-Auth-Permissions") or ""
@@ -832,22 +364,6 @@ def _allowed_services(headers) -> tuple[list[dict], bool]:
         return SERVICE_LIST, role == "admin"
     allowed = [s for s in SERVICE_LIST if f"logs:{s['id']}" in perms]
     return allowed, False
-
-
-def render_html(svc_list: list[dict] | None = None, is_admin: bool = True) -> bytes:
-    svc_list = SERVICE_LIST if svc_list is None else svc_list
-    tabs = "\n    ".join(
-        f'<button data-svc="{s["id"]}"><span class="dot" id="dot-{s["id"]}"></span>{s["id"]}</button>'
-        for s in svc_list
-    )
-    repo_keys = [s["id"] for s in svc_list if s["id"] in REPO_DIRS] if is_admin else []
-    html = (
-        HTML_TEMPLATE.replace("__TITLE__", TITLE)
-        .replace("__TABS__", tabs)
-        .replace("__SVC_IDS__", json.dumps([s["id"] for s in svc_list]))
-        .replace("__REPO_SVCS__", json.dumps(repo_keys))
-    )
-    return html.encode("utf-8")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -861,6 +377,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(payload)
+
+    def send_static_file(self, rel_path: str, immutable: bool = False):
+        target = (STATIC_DIR / rel_path).resolve()
+        static_root = STATIC_DIR.resolve()
+        if not str(target).startswith(str(static_root)) or not target.is_file():
+            self.send_response(404)
+            self.end_headers()
+            return
+        mime, _ = mimetypes.guess_type(target.name)
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mime or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header(
+            "Cache-Control",
+            "public, max-age=31536000, immutable" if immutable else "no-cache",
+        )
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -888,6 +423,19 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
         allowed_list, is_admin = _allowed_services(self.headers)
         allowed_ids = {s["id"] for s in allowed_list}
+
+        if parsed.path.endswith("/api/config"):
+            repo_keys = [s["id"] for s in allowed_list if s["id"] in REPO_DIRS] if is_admin else []
+            self.send_json(
+                200,
+                {
+                    "title": TITLE,
+                    "services": [s["id"] for s in allowed_list],
+                    "repo_services": repo_keys,
+                    "is_admin": is_admin,
+                },
+            )
+            return
 
         if parsed.path.endswith("/api/files"):
             if not is_admin:
@@ -943,10 +491,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"status": status, "logs": logs, "deploy": deploy_state if is_admin else {}})
             return
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(render_html(allowed_list, is_admin))
+        if "/assets/" in parsed.path:
+            asset_rel = "assets/" + parsed.path.split("/assets/", 1)[1]
+            self.send_static_file(asset_rel, immutable=True)
+            return
+
+        if parsed.path != "/" and not parsed.path.endswith("/"):
+            self.send_response(302)
+            self.send_header("Location", parsed.path + "/")
+            self.end_headers()
+            return
+
+        self.send_static_file("index.html", immutable=False)
 
 
 if __name__ == "__main__":
