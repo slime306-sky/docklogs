@@ -5,21 +5,51 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState, ErrorState } from "@/components/States";
-import { copyToClipboard, formatDuration, formatLogLine, formatTimestamp } from "@/utils/format";
+import { copyToClipboard, formatDuration, formatLogLine, formatTimestamp, getServiceColor } from "@/utils/format";
 import { cn } from "@/utils/cn";
 
-function msgToneClass(status) {
-  if (status >= 500) return "text-destructive";
-  if (status >= 400) return "text-warning";
-  if (status >= 200 && status < 300) return "text-success";
-  return "text-foreground";
+function classifyEntry(entry) {
+  const status = entry?.status;
+  const msg = entry?.msg || "";
+  if (status >= 500 || /\b(ERROR|CRITICAL|FATAL)\b|Traceback|Exception/i.test(msg)) {
+    return {
+      text: "text-red-400",
+      row: "bg-red-500/[0.06] border-l-2 border-l-red-500/70",
+      statusBadge: "bg-red-500/15 text-red-400 border-red-500/30",
+    };
+  }
+  if ((status >= 400 && status < 500) || /\b(WARN|WARNING)\b/i.test(msg)) {
+    return {
+      text: "text-amber-300",
+      row: "bg-amber-500/[0.04] border-l-2 border-l-amber-500/60",
+      statusBadge: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+    };
+  }
+  if (status >= 300 && status < 400) {
+    return {
+      text: "text-sky-300",
+      row: "",
+      statusBadge: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+    };
+  }
+  if (status >= 200 && status < 300) {
+    return {
+      text: "text-emerald-400",
+      row: "",
+      statusBadge: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+    };
+  }
+  if (/\bDEBUG\b/i.test(msg)) {
+    return { text: "text-muted-foreground", row: "", statusBadge: "" };
+  }
+  return { text: "text-foreground", row: "", statusBadge: "" };
 }
 
 function msToneClass(ms) {
   if (ms === null || ms === undefined) return "text-muted-foreground/50";
-  if (ms >= 1000) return "font-semibold text-destructive";
-  if (ms >= 200) return "text-warning";
-  return "text-success";
+  if (ms >= 1000) return "font-semibold text-red-400";
+  if (ms >= 200) return "text-amber-300";
+  return "text-emerald-400";
 }
 
 export function LogStream({
@@ -99,30 +129,52 @@ export function LogStream({
           />
         ) : (
           <div className="divide-y divide-border/50">
-            {rows.map((entry, idx) => (
-              <div
-                key={`${entry.ts}-${entry.service}-${idx}`}
-                onClick={() => handleRowClick(entry)}
-                title="Click to copy line"
-                className={cn(
-                  "flex cursor-pointer items-baseline gap-2.5 rounded px-2 py-1 hover:bg-muted/50",
-                  wrap ? "break-words whitespace-pre-wrap" : "whitespace-pre",
-                )}
-              >
-                <span className="w-16 shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                  {formatTimestamp(entry.ts)}
-                </span>
-                <Badge variant="secondary" className="min-w-18 shrink-0 justify-center px-1.5 py-0 font-mono text-[10px] uppercase">
-                  {entry.service}
-                </Badge>
-                {showTiming && (
-                  <span className={cn("w-14 shrink-0 text-right text-[11px] tabular-nums", msToneClass(entry.ms))}>
-                    {formatDuration(entry.ms)}
+            {rows.map((entry, idx) => {
+              const svcTheme = getServiceColor(entry.service);
+              const tone = classifyEntry(entry);
+              return (
+                <div
+                  key={`${entry.ts}-${entry.service}-${idx}`}
+                  onClick={() => handleRowClick(entry)}
+                  title="Click to copy line"
+                  className={cn(
+                    "flex cursor-pointer items-baseline gap-2.5 rounded px-2 py-1 hover:bg-muted/50",
+                    tone.row,
+                    wrap ? "break-words whitespace-pre-wrap" : "whitespace-pre",
+                  )}
+                >
+                  <span className="w-16 shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                    {formatTimestamp(entry.ts)}
                   </span>
-                )}
-                <span className={cn("min-w-0 flex-1", msgToneClass(entry.status))}>{entry.msg}</span>
-              </div>
-            ))}
+                  <Badge
+                    variant="outline"
+                    className={cn(
+                      "min-w-20 shrink-0 justify-center border px-1.5 py-0 font-mono text-[10px] font-semibold uppercase",
+                      svcTheme.badge,
+                    )}
+                  >
+                    {entry.service}
+                  </Badge>
+                  {entry.status ? (
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "w-10 shrink-0 justify-center border px-1 py-0 font-mono text-[10px] tabular-nums",
+                        tone.statusBadge || "border-border text-muted-foreground",
+                      )}
+                    >
+                      {entry.status}
+                    </Badge>
+                  ) : null}
+                  {showTiming && (
+                    <span className={cn("w-14 shrink-0 text-right text-[11px] tabular-nums", msToneClass(entry.ms))}>
+                      {formatDuration(entry.ms)}
+                    </span>
+                  )}
+                  <span className={cn("min-w-0 flex-1", tone.text)}>{entry.msg}</span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

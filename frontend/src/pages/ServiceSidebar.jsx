@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/sidebar";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/utils/cn";
+import { getServiceColor } from "@/utils/format";
 
 function statusDotClass(state) {
   if (state === "running") return "bg-success";
@@ -88,6 +89,7 @@ export function ServiceSidebar({
                   const st = statusMap?.[id];
                   const active = !isAll && selectedSvcs.includes(id);
                   const stateLabel = st?.status || st?.state || "unknown";
+                  const svcTheme = getServiceColor(id);
                   return (
                     <SidebarMenuItem key={id}>
                       <SidebarMenuButton
@@ -95,7 +97,7 @@ export function ServiceSidebar({
                         tooltip={`${id} (${stateLabel})`}
                         onClick={(e) => onSelectService(id, e)}
                       >
-                        <Server className="size-4 shrink-0" />
+                        <span className={cn("size-2 shrink-0 rounded-full", svcTheme.dot)} />
                         <span className="truncate font-mono text-xs">{id}</span>
                       </SidebarMenuButton>
                       <SidebarMenuBadge>
