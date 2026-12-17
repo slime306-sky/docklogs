@@ -415,6 +415,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   <span id="deployStatus"></span>
   <div class="spacer"></div>
   <span id="meta"></span>
+  <a href="/portal" style="background:#161616;color:#aaa;border:1px solid #2a2a2a;padding:4px 10px;text-decoration:none;">portal</a>
 </header>
 <section id="filesPanel">
   <div id="fileList">
@@ -442,7 +443,11 @@ HTML_TEMPLATE = r"""<!doctype html>
   let lastRows = [];
 
   const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-  const fmtTs = ts => ts ? ts.slice(11, 19) : '';
+  const fmtTs = ts => {
+    if (!ts) return '';
+    const d = new Date(ts);
+    return isNaN(d) ? ts.slice(11, 19) : d.toLocaleTimeString('en-GB', { hour12: false });
+  };
   const fmtMs = ms => ms == null ? '' : (ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : Math.round(ms) + 'ms');
 
   async function copyText(text, btn) {
@@ -623,21 +628,32 @@ HTML_TEMPLATE = r"""<!doctype html>
 """
 
 
-def render_html() -> bytes:
+def _allowed_services(headers) -> tuple[list[dict], bool]:
+    role = (headers.get("X-Auth-Role") or "").strip().lower()
+    raw_perms = headers.get("X-Auth-Permissions") or ""
+    if not role and not raw_perms:
+        return SERVICE_LIST, True
+    perms = {p.strip() for p in raw_perms.split(",") if p.strip()}
+    if role == "admin" or "logs" in perms:
+        return SERVICE_LIST, role == "admin"
+    allowed = [s for s in SERVICE_LIST if f"logs:{s['id']}" in perms]
+    return allowed, False
+
+
+def render_html(svc_list: list[dict] | None = None, is_admin: bool = True) -> bytes:
+    svc_list = SERVICE_LIST if svc_list is None else svc_list
     tabs = "\n    ".join(
         f'<button data-svc="{s["id"]}"><span class="dot" id="dot-{s["id"]}"></span>{s["id"]}</button>'
-        for s in SERVICE_LIST
+        for s in svc_list
     )
+    repo_keys = [s["id"] for s in svc_list if s["id"] in REPO_DIRS] if is_admin else []
     html = (
         HTML_TEMPLATE.replace("__TITLE__", TITLE)
         .replace("__TABS__", tabs)
-        .replace("__SVC_IDS__", json.dumps([s["id"] for s in SERVICE_LIST]))
-        .replace("__REPO_SVCS__", json.dumps(list(REPO_DIRS.keys())))
+        .replace("__SVC_IDS__", json.dumps([s["id"] for s in svc_list]))
+        .replace("__REPO_SVCS__", json.dumps(repo_keys))
     )
     return html.encode("utf-8")
-
-
-HTML_BYTES = render_html()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -655,6 +671,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         if parsed.path.endswith("/api/deploy"):
+            _, is_admin = _allowed_services(self.headers)
+            if not is_admin:
+                self.send_json(403, {"error": "admin required to deploy"})
+                return
             qs = parse_qs(parsed.query)
             svc = qs.get("service", [""])[0]
             if svc not in SERVICES or svc not in REPO_DIRS:
@@ -672,7 +692,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query)
+        allowed_list, is_admin = _allowed_services(self.headers)
+        allowed_ids = {s["id"] for s in allowed_list}
+
         if parsed.path.endswith("/api/files"):
+            if not is_admin:
+                self.send_json(403, {"error": "admin required"})
+                return
             svc = qs.get("service", [""])[0]
             if svc not in REPO_DIRS:
                 self.send_json(400, {"error": "invalid service"})
@@ -681,6 +707,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path.endswith("/api/file"):
+            if not is_admin:
+                self.send_json(403, {"error": "admin required"})
+                return
             svc = qs.get("service", [""])[0]
             path = qs.get("path", [""])[0]
             if svc not in REPO_DIRS or not path:
@@ -695,19 +724,29 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path.endswith("/api/logs"):
             svc = qs.get("service", ["all"])[0]
-            if svc not in SERVICES and svc != "all":
-                svc = "all"
+            if svc != "all" and svc not in allowed_ids:
+                self.send_json(403, {"error": f"not permitted for {svc}"})
+                return
             try:
                 tail = max(10, min(1000, int(qs.get("tail", ["200"])[0])))
             except ValueError:
                 tail = 200
-            self.send_json(200, {"status": get_status(), "logs": get_logs(svc, tail), "deploy": deploy_state})
+            if svc == "all":
+                entries = []
+                for sid in allowed_ids:
+                    entries.extend(get_logs(sid, tail))
+                entries.sort(key=lambda e: e["ts"])
+                logs = entries[-tail:]
+            else:
+                logs = get_logs(svc, tail)
+            status = {k: v for k, v in get_status().items() if k in allowed_ids}
+            self.send_json(200, {"status": status, "logs": logs, "deploy": deploy_state if is_admin else {}})
             return
 
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(HTML_BYTES)
+        self.wfile.write(render_html(allowed_list, is_admin))
 
 
 if __name__ == "__main__":
