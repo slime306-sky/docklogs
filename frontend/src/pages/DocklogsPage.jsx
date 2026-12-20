@@ -51,13 +51,13 @@ export function DocklogsPage() {
   const [level, setLevel] = useState("all");
   const [tail, setTail] = useState(250);
   const [reqOnly, setReqOnly] = useState(false);
-  const [showTiming, setShowTiming] = useState(true);
-  const [wrap, setWrap] = useState(true);
+  const [showTiming, setShowTiming] = useState(() => localStorage.getItem("logs_timing") !== "false");
+  const [wrap, setWrap] = useState(() => localStorage.getItem("logs_wrap") !== "false");
   const [live, setLive] = useState(true);
   const [filesOpen, setFilesOpen] = useState(false);
   const [deployConfirmOpen, setDeployConfirmOpen] = useState(false);
-  const [statsOpen, setStatsOpen] = useState(true);
-  const [statsTail, setStatsTail] = useState(2000);
+  const [statsOpen, setStatsOpen] = useState(() => localStorage.getItem("logs_stats_open") !== "false");
+  const [statsTail, setStatsTail] = useState(() => Number(localStorage.getItem("logs_stats_tail") || 2000));
 
   const searchRef = useRef(null);
   const deployMutation = useTriggerDeploy();
@@ -95,11 +95,20 @@ export function DocklogsPage() {
   }, [isAll, servicesParam, services.length]);
 
   useEffect(() => {
+    localStorage.setItem("logs_stats_open", String(statsOpen));
+    localStorage.setItem("logs_stats_tail", String(statsTail));
+    localStorage.setItem("logs_wrap", String(wrap));
+    localStorage.setItem("logs_timing", String(showTiming));
+  }, [statsOpen, statsTail, wrap, showTiming]);
+
+  useEffect(() => {
     const onKeyDown = (e) => {
       const tag = document.activeElement?.tagName;
       if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
         e.preventDefault();
         searchRef.current?.focus();
+      } else if (e.key.toLowerCase() === "s" && !e.ctrlKey && !e.metaKey && !e.altKey && tag !== "INPUT" && tag !== "TEXTAREA") {
+        setStatsOpen((v) => !v);
       } else if (e.key === "Escape" && document.activeElement === searchRef.current) {
         setQuery("");
         searchRef.current?.blur();
@@ -218,6 +227,33 @@ export function DocklogsPage() {
   const deployStatusText = deployInfo?.status && deployInfo.status !== "idle" ? deployInfo.status : "";
   const selectionLabel = isAll ? "ALL" : activeSvcs.map((s) => s.toUpperCase()).join(" + ");
 
+  const statsLastUpdated = statsQuery.dataUpdatedAt
+    ? new Date(statsQuery.dataUpdatedAt).toLocaleTimeString("en-GB", { hour12: false })
+    : "";
+
+  const handleFilterService = (serviceId) => {
+    setSelectedSvcs([serviceId]);
+    setMultiMode(false);
+    toast.info(`Filtered logs to ${serviceId.toUpperCase()}`);
+  };
+
+  const handleFilterEndpoint = (serviceId, path) => {
+    const needle = path.split(":id")[0].replace(/\/$/, "");
+    setSelectedSvcs([serviceId]);
+    setMultiMode(false);
+    setReqOnly(true);
+    setLevel("all");
+    setQuery(needle);
+    toast.info(`Filtered to ${serviceId.toUpperCase()} ${needle}`);
+  };
+
+  const handleFilterLevel = (nextLevel) => {
+    setReqOnly(true);
+    setLevel(nextLevel);
+    const label = nextLevel === "err" ? "5xx errors" : nextLevel === "warn" ? "4xx warnings" : "2xx OK";
+    toast.info(`Showing ${label}`);
+  };
+
   return (
     <SidebarProvider defaultOpen={!document.cookie.includes("sidebar_state=false")}>
       <ServiceSidebar
@@ -313,7 +349,11 @@ export function DocklogsPage() {
               onTailChange={setStatsTail}
               onRefresh={() => statsQuery.refetch()}
               onClose={() => setStatsOpen(false)}
+              onFilterService={handleFilterService}
+              onFilterEndpoint={handleFilterEndpoint}
+              onFilterLevel={handleFilterLevel}
               selectionLabel={selectionLabel}
+              lastUpdated={statsLastUpdated}
             />
           )}
 
