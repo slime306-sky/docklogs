@@ -655,6 +655,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         if parsed.path.endswith("/api/deploy"):
+            _, is_admin = _allowed_services(self.headers)
+            if not is_admin:
+                self.send_json(403, {"error": "admin required"})
+                return
             qs = parse_qs(parsed.query)
             svc = qs.get("service", [""])[0]
             if svc not in SERVICES or svc not in REPO_DIRS:
@@ -673,6 +677,10 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query)
         if parsed.path.endswith("/api/files"):
+            _, is_admin = _allowed_services(self.headers)
+            if not is_admin:
+                self.send_json(403, {"error": "admin required"})
+                return
             svc = qs.get("service", [""])[0]
             if svc not in REPO_DIRS:
                 self.send_json(400, {"error": "invalid service"})
@@ -681,6 +689,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path.endswith("/api/file"):
+            _, is_admin = _allowed_services(self.headers)
+            if not is_admin:
+                self.send_json(403, {"error": "admin required"})
+                return
             svc = qs.get("service", [""])[0]
             path = qs.get("path", [""])[0]
             if svc not in REPO_DIRS or not path:
@@ -693,21 +705,338 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"path": path, "content": content})
             return
 
-        if parsed.path.endswith("/api/logs"):
-            svc = qs.get("service", ["all"])[0]
-            if svc not in SERVICES and svc != "all":
-                svc = "all"
-            try:
-                tail = max(10, min(1000, int(qs.get("tail", ["200"])[0])))
-            except ValueError:
-                tail = 200
-            self.send_json(200, {"status": get_status(), "logs": get_logs(svc, tail), "deploy": deploy_state})
+        allowed_list, is_admin = _allowed_services(self.headers)
+        allowed_ids = {s["id"] for s in allowed_list}
+
+        if parsed.path.endswith("/api/config"):
+            self.send_json(
+                200,
+                {
+                    "title": TITLE,
+                    "services": [s["id"] for s in allowed_list],
+                    "repo_services": [s["id"] for s in allowed_list if s["id"] in REPO_DIRS] if is_admin else [],
+                },
+            )
             return
+
+        if parsed.path.endswith("/api/stats"):
+            raw_svcs = qs.get("services", qs.get("service", ["all"]))[0]
+            try:
+                tail = max(100, min(5000, int(qs.get("tail", ["2000"])[0])))
+            except ValueError:
+                tail = 2000
+            self.send_json(200, compute_stats(allowed_ids, raw_svcs=raw_svcs, tail=tail))
+            return
+
+        if parsed.path.endswith("/api/logs"):
+            raw_svcs = qs.get("services", qs.get("service", ["all"]))[0]
+            try:
+                tail = max(10, min(1000, int(qs.get("tail", ["250"])[0])))
+            except ValueError:
+                tail = 250
+            if raw_svcs == "all":
+                targets = list(allowed_ids)
+            else:
+                targets = [s.strip() for s in raw_svcs.split(",") if s.strip() in allowed_ids]
+            entries = []
+            for sid in targets:
+                entries.extend(get_logs(sid, tail))
+            entries.sort(key=lambda e: e["ts"])
+            status = {k: v for k, v in get_status().items() if k in allowed_ids}
+            self.send_json(200, {"status": status, "logs": entries[-tail:], "deploy": deploy_state if is_admin else {}})
+            return
+
+        if os.path.isdir(STATIC_DIR):
+            rel = parsed.path.lstrip("/")
+            if rel.startswith("backend/lets/logs/"):
+                rel = rel[len("backend/lets/logs/"):]
+            if rel and ".." not in rel:
+                candidate = os.path.realpath(os.path.join(STATIC_DIR, rel))
+                if candidate.startswith(os.path.realpath(STATIC_DIR) + os.sep) and os.path.isfile(candidate):
+                    ctype, _ = mimetypes.guess_type(candidate)
+                    data = open(candidate, "rb").read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype or "application/octet-stream")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+            index_path = os.path.join(STATIC_DIR, "index.html")
+            if os.path.isfile(index_path):
+                data = open(index_path, "rb").read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(data)
+                return
 
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
         self.wfile.write(HTML_BYTES)
+
+
+
+import mimetypes
+
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+
+def _allowed_services(headers) -> tuple[list[dict], bool]:
+    role = (headers.get("X-Auth-Role") or "").strip().lower()
+    raw_perms = headers.get("X-Auth-Permissions") or ""
+    if not role and not raw_perms:
+        return SERVICE_LIST, True
+    perms = {p.strip() for p in raw_perms.split(",") if p.strip()}
+    if role == "admin" or "logs" in perms:
+        return SERVICE_LIST, role == "admin"
+    allowed = [s for s in SERVICE_LIST if f"logs:{s['id']}" in perms]
+    return allowed, False
+
+
+
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+NUM_SEG_RE = re.compile(r"/\d+(?=/|$)")
+
+
+def _normalize_path(uri: str) -> str:
+    path = uri.split("?", 1)[0]
+    path = UUID_RE.sub(":id", path)
+    path = NUM_SEG_RE.sub("/:id", path)
+    return path
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float | None:
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return round(sorted_vals[0], 1)
+    idx = (len(sorted_vals) - 1) * (pct / 100.0)
+    lo = int(idx)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = idx - lo
+    return round(sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac, 1)
+
+
+def _stats_summary(values: list[float]) -> dict:
+    if not values:
+        return {"avg": None, "p50": None, "p95": None, "p99": None, "min": None, "max": None}
+    s = sorted(values)
+    return {
+        "avg": round(sum(s) / len(s), 1),
+        "p50": _percentile(s, 50),
+        "p95": _percentile(s, 95),
+        "p99": _percentile(s, 99),
+        "min": round(s[0], 1),
+        "max": round(s[-1], 1),
+    }
+
+
+def compute_stats(allowed_ids: set[str], raw_svcs: str = "all", tail: int = 2000) -> dict:
+    """Compute executive request, status, latency, RPM, and endpoint stats."""
+    if raw_svcs == "all":
+        target_ids = sorted(allowed_ids)
+    else:
+        target_ids = sorted({s.strip() for s in raw_svcs.split(",") if s.strip() in allowed_ids})
+    target_set = set(target_ids)
+    records: list[dict] = []
+
+    caddy_svcs: set[str] = set()
+    if CADDY_CONTAINER:
+        try:
+            raw = docker_get(f"/containers/{CADDY_CONTAINER}/logs?stdout=1&stderr=1&tail={tail}")
+            for line in demux_docker_logs(raw):
+                if not line.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                req = obj.get("request")
+                if not req or "duration" not in obj:
+                    continue
+                uri = req.get("uri", "")
+                svc_id = match_service_by_uri(uri)
+                if not svc_id or svc_id not in target_set:
+                    continue
+                caddy_svcs.add(svc_id)
+                records.append(
+                    {
+                        "ts": float(obj.get("ts", 0)),
+                        "service": svc_id,
+                        "method": req.get("method", "GET"),
+                        "path": _normalize_path(uri),
+                        "status": int(obj.get("status", 0)),
+                        "ms": round(float(obj["duration"]) * 1000, 1),
+                    }
+                )
+        except Exception:
+            pass
+
+    for sid in target_ids:
+        if sid in caddy_svcs or sid in SERVICE_FILTERS or sid == "caddy":
+            continue
+        if any(s_id == sid for s_id, _ in PATH_PREFIXES):
+            continue
+        cname = SERVICES.get(sid)
+        if not cname:
+            continue
+        try:
+            raw = docker_get(f"/containers/{cname}/logs?stdout=1&stderr=1&tail={min(tail, 1000)}&timestamps=1")
+            for line in demux_docker_logs(raw):
+                ts, _, msg = line.partition(" ")
+                m = REQ_RE.search(msg)
+                if not m:
+                    continue
+                records.append(
+                    {
+                        "ts": parse_iso_ts(ts),
+                        "service": sid,
+                        "method": m.group(1),
+                        "path": _normalize_path(m.group(2)),
+                        "status": int(m.group(3)),
+                        "ms": None,
+                    }
+                )
+        except Exception:
+            pass
+
+    records.sort(key=lambda r: r["ts"])
+    total = len(records)
+    s2 = sum(1 for r in records if 200 <= r["status"] < 300)
+    s3 = sum(1 for r in records if 300 <= r["status"] < 400)
+    s4 = sum(1 for r in records if 400 <= r["status"] < 500)
+    s5 = sum(1 for r in records if r["status"] >= 500)
+    success_rate = round(((total - s5) / total) * 100, 2) if total else 100.0
+    ok_2xx_rate = round((s2 / total) * 100, 2) if total else 100.0
+    err_5xx_rate = round((s5 / total) * 100, 2) if total else 0.0
+
+    all_ms = [r["ms"] for r in records if r["ms"] is not None]
+    latency = _stats_summary(all_ms)
+
+    valid_ts = [r["ts"] for r in records if r["ts"] > 0]
+    rpm = 0.0
+    peak_rpm = 0
+    span_minutes = 0.0
+    buckets: list[dict] = []
+    if len(valid_ts) >= 2:
+        t_min, t_max = valid_ts[0], valid_ts[-1]
+        span_sec = max(1.0, t_max - t_min)
+        span_minutes = round(span_sec / 60.0, 1)
+        rpm = round(total / (span_sec / 60.0), 1)
+        per_min: dict[int, int] = {}
+        for t in valid_ts:
+            k = int(t // 60)
+            per_min[k] = per_min.get(k, 0) + 1
+        peak_rpm = max(per_min.values()) if per_min else 0
+
+        num_buckets = 30
+        b_size = span_sec / num_buckets
+        b_counts = [0] * num_buckets
+        b_errs = [0] * num_buckets
+        for r in records:
+            if r["ts"] <= 0:
+                continue
+            idx = min(num_buckets - 1, int((r["ts"] - t_min) / b_size))
+            b_counts[idx] += 1
+            if r["status"] >= 500:
+                b_errs[idx] += 1
+        for i in range(num_buckets):
+            bt = datetime.fromtimestamp(t_min + i * b_size).strftime("%H:%M")
+            buckets.append({"label": bt, "count": b_counts[i], "err": b_errs[i]})
+    elif len(valid_ts) == 1:
+        rpm = 1.0
+        peak_rpm = 1
+        buckets.append({"label": datetime.fromtimestamp(valid_ts[0]).strftime("%H:%M"), "count": 1, "err": s5})
+
+    by_svc_map: dict[str, dict] = {}
+    for r in records:
+        st = by_svc_map.setdefault(
+            r["service"],
+            {"service": r["service"], "count": 0, "s2": 0, "s4": 0, "s5": 0, "ms": []},
+        )
+        st["count"] += 1
+        if 200 <= r["status"] < 300:
+            st["s2"] += 1
+        elif 400 <= r["status"] < 500:
+            st["s4"] += 1
+        elif r["status"] >= 500:
+            st["s5"] += 1
+        if r["ms"] is not None:
+            st["ms"].append(r["ms"])
+
+    by_service = []
+    for st in sorted(by_svc_map.values(), key=lambda x: -x["count"]):
+        lat = _stats_summary(st["ms"])
+        by_service.append(
+            {
+                "service": st["service"],
+                "count": st["count"],
+                "share": round((st["count"] / total) * 100, 1) if total else 0.0,
+                "s2": st["s2"],
+                "s4": st["s4"],
+                "s5": st["s5"],
+                "avg_ms": lat["avg"],
+                "p95_ms": lat["p95"],
+            }
+        )
+
+    ep_map: dict[tuple[str, str, str], dict] = {}
+    for r in records:
+        key = (r["service"], r["method"], r["path"])
+        ep = ep_map.setdefault(
+            key,
+            {"service": r["service"], "method": r["method"], "path": r["path"], "count": 0, "s4": 0, "s5": 0, "ms": []},
+        )
+        ep["count"] += 1
+        if 400 <= r["status"] < 500:
+            ep["s4"] += 1
+        elif r["status"] >= 500:
+            ep["s5"] += 1
+        if r["ms"] is not None:
+            ep["ms"].append(r["ms"])
+
+    ep_list = []
+    for ep in ep_map.values():
+        lat = _stats_summary(ep["ms"])
+        ep_list.append(
+            {
+                "service": ep["service"],
+                "method": ep["method"],
+                "path": ep["path"],
+                "count": ep["count"],
+                "s4": ep["s4"],
+                "s5": ep["s5"],
+                "avg_ms": lat["avg"],
+                "p95_ms": lat["p95"],
+            }
+        )
+
+    top_endpoints = sorted(ep_list, key=lambda x: -x["count"])[:8]
+    slowest_endpoints = sorted(
+        [e for e in ep_list if e["p95_ms"] is not None],
+        key=lambda x: -x["p95_ms"],
+    )[:8]
+
+    status_map = {k: v for k, v in get_status().items() if k in target_set or (raw_svcs == "all" and k in allowed_ids)}
+    running_cnt = sum(1 for v in status_map.values() if v.get("state") == "running")
+
+    return {
+        "window_tail": tail,
+        "span_minutes": span_minutes,
+        "total": total,
+        "status_counts": {"s2": s2, "s3": s3, "s4": s4, "s5": s5},
+        "success_rate": success_rate,
+        "ok_2xx_rate": ok_2xx_rate,
+        "err_5xx_rate": err_5xx_rate,
+        "latency": latency,
+        "rpm": rpm,
+        "peak_rpm": peak_rpm,
+        "containers": {"running": running_cnt, "total": len(status_map)},
+        "buckets": buckets,
+        "by_service": by_service,
+        "top_endpoints": top_endpoints,
+        "slowest_endpoints": slowest_endpoints,
+    }
 
 
 if __name__ == "__main__":
