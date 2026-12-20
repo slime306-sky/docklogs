@@ -1,10 +1,10 @@
 import {
   Activity,
-  AlertTriangle,
   CheckCircle2,
   ClipboardCopy,
   Gauge,
   HelpCircle,
+  Info,
   RefreshCw,
   Server,
   ShieldCheck,
@@ -30,8 +30,8 @@ function speedLabel(ms) {
   if (ms == null) return { text: "No timing", tone: "muted" };
   if (ms < 100) return { text: "Very fast", tone: "ok" };
   if (ms < 300) return { text: "Fast", tone: "ok" };
-  if (ms < 800) return { text: "Normal", tone: "warn" };
-  return { text: "Slow", tone: "bad" };
+  if (ms < 800) return { text: "Normal", tone: "info" };
+  return { text: "Needs tuning", tone: "warn" };
 }
 
 function InfoTip({ text }) {
@@ -40,7 +40,7 @@ function InfoTip({ text }) {
       <TooltipTrigger asChild>
         <button
           type="button"
-          className="inline-flex text-muted-foreground/60 transition-colors hover:text-foreground"
+          className="inline-flex text-muted-foreground/70 transition-colors hover:text-foreground"
           aria-label={text}
         >
           <HelpCircle className="size-3" />
@@ -52,52 +52,153 @@ function InfoTip({ text }) {
 }
 
 function KpiCard({ label, value, sub, icon: Icon, tone, tip, badge, onClick }) {
-  const Tag = onClick ? "button" : "div";
+  const inner = (
+    <CardContent className="px-3.5">
+      <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-muted-foreground">
+        <span className="flex items-center gap-1 truncate">
+          {label}
+          {tip && <InfoTip text={tip} />}
+        </span>
+        {Icon && <Icon className="size-3.5 shrink-0 opacity-60" />}
+      </div>
+      <div className="mt-1.5 flex items-baseline gap-1.5">
+        <span
+          className={cn(
+            "font-mono text-xl font-semibold tracking-tight tabular-nums",
+            tone === "ok" && "text-emerald-700 dark:text-emerald-400",
+            tone === "warn" && "text-amber-700 dark:text-amber-400",
+            tone === "info" && "text-blue-700 dark:text-blue-400",
+          )}
+        >
+          {value}
+        </span>
+        {badge && (
+          <span
+            className={cn(
+              "rounded-full px-2 py-0.5 text-[10px] font-medium",
+              badge.tone === "ok" && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+              badge.tone === "info" && "bg-blue-500/10 text-blue-700 dark:text-blue-300",
+              badge.tone === "warn" && "bg-amber-500/12 text-amber-700 dark:text-amber-300",
+              badge.tone === "muted" && "bg-muted text-muted-foreground",
+            )}
+          >
+            {badge.text}
+          </span>
+        )}
+      </div>
+      {sub && <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground tabular-nums">{sub}</div>}
+    </CardContent>
+  );
+
   return (
     <Card
       className={cn(
-        "gap-1.5 py-3 shadow-none transition-colors",
+        "gap-1.5 py-3 shadow-xs transition-all",
         onClick && "cursor-pointer hover:border-primary/40 hover:bg-accent/40",
       )}
     >
-      <Tag type={onClick ? "button" : undefined} onClick={onClick} className="w-full text-left">
-        <CardContent className="px-3.5">
-          <div className="flex items-center justify-between gap-1 text-[11px] font-medium text-muted-foreground">
-            <span className="flex items-center gap-1 truncate">
-              {label}
-              {tip && <InfoTip text={tip} />}
-            </span>
-            {Icon && <Icon className="size-3.5 shrink-0 opacity-70" />}
-          </div>
-          <div className="mt-1 flex items-baseline gap-1.5">
-            <span
-              className={cn(
-                "font-mono text-xl font-semibold tracking-tight tabular-nums",
-                tone === "ok" && "text-emerald-600 dark:text-emerald-400",
-                tone === "warn" && "text-amber-600 dark:text-amber-400",
-                tone === "bad" && "text-destructive",
-              )}
-            >
-              {value}
-            </span>
-            {badge && (
-              <span
-                className={cn(
-                  "rounded px-1.5 py-0.5 text-[10px] font-medium",
-                  badge.tone === "ok" && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-                  badge.tone === "warn" && "bg-amber-500/10 text-amber-700 dark:text-amber-300",
-                  badge.tone === "bad" && "bg-destructive/10 text-destructive",
-                  badge.tone === "muted" && "bg-muted text-muted-foreground",
-                )}
-              >
-                {badge.text}
-              </span>
-            )}
-          </div>
-          {sub && <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">{sub}</div>}
-        </CardContent>
-      </Tag>
+      {onClick ? (
+        <button type="button" onClick={onClick} className="w-full text-left">
+          {inner}
+        </button>
+      ) : (
+        inner
+      )}
     </Card>
+  );
+}
+
+function TrafficChart({ buckets }) {
+  if (!buckets.length) {
+    return (
+      <div className="flex h-[132px] items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground">
+        No request traffic in this window yet
+      </div>
+    );
+  }
+
+  const maxBucket = Math.max(1, ...buckets.map((b) => b.count));
+  const midBucket = Math.ceil(maxBucket / 2);
+  const avgBucket = Math.round(buckets.reduce((a, b) => a + b.count, 0) / buckets.length);
+
+  // Pick up to 6 evenly spaced time labels along the X-axis
+  const labelCount = Math.min(6, buckets.length);
+  const labelIndices = new Set();
+  if (labelCount === 1) {
+    labelIndices.add(0);
+  } else {
+    for (let i = 0; i < labelCount; i++) {
+      labelIndices.add(Math.round((i * (buckets.length - 1)) / (labelCount - 1)));
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-stretch gap-2">
+        {/* Y-axis numbers */}
+        <div className="flex h-[104px] w-8 shrink-0 flex-col justify-between text-right font-mono text-[10px] text-muted-foreground tabular-nums">
+          <span>{maxBucket}</span>
+          <span>{midBucket}</span>
+          <span>0</span>
+        </div>
+
+        {/* Chart area with subtle gridlines */}
+        <div className="relative h-[104px] flex-1">
+          <div className="pointer-events-none absolute inset-0 flex flex-col justify-between">
+            <div className="border-t border-dashed border-border" />
+            <div className="border-t border-dashed border-border" />
+            <div className="border-t border-border" />
+          </div>
+          <svg className="relative block h-full w-full" viewBox="0 0 600 100" preserveAspectRatio="none">
+            {buckets.map((b, i) => {
+              const bw = 600 / buckets.length;
+              const bh = Math.max(b.count ? 3 : 0, (b.count / maxBucket) * 96);
+              const fillClass = b.err > 0 ? "fill-amber-500" : "fill-blue-500 dark:fill-sky-400";
+              return (
+                <rect
+                  key={`${b.label}-${i}`}
+                  x={i * bw + 1.5}
+                  y={100 - bh}
+                  width={Math.max(2, bw - 3)}
+                  height={bh}
+                  rx={2}
+                  className={cn(fillClass, "transition-opacity hover:opacity-100")}
+                  opacity={b.count ? 0.8 : 0.08}
+                >
+                  <title>{`${b.label}: ${b.count} requests${b.err ? ` (${b.err} need review)` : ""}`}</title>
+                </rect>
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+
+      {/* X-axis time labels */}
+      <div className="flex items-center justify-between pl-10 font-mono text-[10px] text-muted-foreground tabular-nums">
+        {buckets
+          .filter((_, idx) => labelIndices.has(idx))
+          .map((b, i) => (
+            <span key={`${b.label}-${i}`}>{b.label}</span>
+          ))}
+      </div>
+
+      {/* Subtle legend */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pl-10 pt-0.5 text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-3">
+          <span className="flex items-center gap-1.5">
+            <span className="inline-block size-2 rounded-xs bg-blue-500 dark:bg-sky-400" />
+            Normal traffic
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="inline-block size-2 rounded-xs bg-amber-500" />
+            Has 5xx
+          </span>
+        </div>
+        <span className="font-mono tabular-nums">
+          avg {avgBucket}/slice · peak {maxBucket}/slice
+        </span>
+      </div>
+    </div>
   );
 }
 
@@ -117,11 +218,11 @@ export function StatsPanel({
 }) {
   if (isLoading && !data) {
     return (
-      <div className="flex flex-col gap-2.5 rounded-xl border bg-muted/20 p-3">
-        <Skeleton className="h-10 w-full rounded-lg" />
+      <div className="flex flex-col gap-2.5 rounded-xl border bg-card/60 p-3 shadow-xs">
+        <Skeleton className="h-11 w-full rounded-lg" />
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} className="h-[82px] w-full rounded-lg" />
+            <Skeleton key={i} className="h-[86px] w-full rounded-lg" />
           ))}
         </div>
       </div>
@@ -133,7 +234,6 @@ export function StatsPanel({
   const total = data?.total ?? 0;
   const safeTotal = Math.max(1, total);
   const buckets = data?.buckets ?? [];
-  const maxBucket = Math.max(1, ...buckets.map((b) => b.count));
   const byService = data?.by_service ?? [];
   const topEndpoints = data?.top_endpoints ?? [];
   const slowestEndpoints = data?.slowest_endpoints ?? [];
@@ -144,20 +244,20 @@ export function StatsPanel({
   const avgSpeed = speedLabel(lat.avg);
   const p95Speed = speedLabel(lat.p95);
 
-  const srTone = data?.success_rate >= 99 ? "ok" : data?.success_rate >= 95 ? "warn" : "bad";
-  const errTone = sc.s5 === 0 ? "ok" : "bad";
+  const srTone = data?.success_rate >= 99 ? "ok" : data?.success_rate >= 95 ? "info" : "warn";
+  const errTone = sc.s5 === 0 ? "ok" : "warn";
   const ctrTone = allRunning ? "ok" : "warn";
 
   const bannerText = healthy
     ? `All systems healthy · 0 server errors · Avg response is ${avgSpeed.text.toLowerCase()} (${fmtMs(lat.avg)})`
     : sc.s5 > 0
-      ? `Heads up: ${sc.s5} server error${sc.s5 === 1 ? "" : "s"} (${data?.err_5xx_rate}%) detected in this window`
-      : `Attention: ${containers.running}/${containers.total} containers running`;
+      ? `Heads up: ${sc.s5} response${sc.s5 === 1 ? "" : "s"} (${data?.err_5xx_rate}%) need review in this window`
+      : `Notice: ${containers.running}/${containers.total} containers currently running`;
 
   const handleCopyReport = async () => {
     const lines = [
       `System Status Report (${selectionLabel})`,
-      `Health: ${healthy ? "HEALTHY" : "NEEDS ATTENTION"}`,
+      `Health: ${healthy ? "HEALTHY" : "NEEDS REVIEW"}`,
       `Window: last ${tail} logs (~${data?.span_minutes ?? 0}m)`,
       `Total Requests: ${total.toLocaleString()} (${sc.s2} OK, ${sc.s4} client 4xx, ${sc.s5} server 5xx)`,
       `Success Rate: ${data?.success_rate ?? 100}% (non-5xx) | 2xx Rate: ${data?.ok_2xx_rate ?? 100}%`,
@@ -167,7 +267,7 @@ export function StatsPanel({
       "",
       "Per Service:",
       ...byService.map(
-        (s) => `  - ${s.service.toUpperCase()}: ${s.count} reqs (${s.share}%)${s.avg_ms != null ? `, avg ${fmtMs(s.avg_ms)}` : ""}${s.s5 ? `, ${s.s5} errors` : ""}`,
+        (s) => `  - ${s.service.toUpperCase()}: ${s.count} reqs (${s.share}%)${s.avg_ms != null ? `, avg ${fmtMs(s.avg_ms)}` : ""}${s.s5 ? `, ${s.s5} need review` : ""}`,
       ),
     ];
     const ok = await copyToClipboard(lines.join("\n"));
@@ -175,20 +275,20 @@ export function StatsPanel({
   };
 
   return (
-    <section className="flex flex-col gap-3 rounded-xl border bg-muted/20 p-3 sm:p-4">
-      {/* Friendly plain-English health banner */}
-      <div
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2",
-          healthy
-            ? "border-emerald-500/30 bg-emerald-500/8 text-emerald-800 dark:text-emerald-200"
-            : sc.s5 > 0
-              ? "border-destructive/30 bg-destructive/10 text-destructive"
-              : "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200",
-        )}
-      >
-        <div className="flex items-center gap-2 text-xs font-medium sm:text-sm">
-          {healthy ? <ShieldCheck className="size-4 shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
+    <section className="flex flex-col gap-3 rounded-xl border bg-muted/30 p-3 sm:p-4">
+      {/* Calm, non-scary executive status banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3.5 py-2.5 shadow-xs">
+        <div className="flex items-center gap-2.5 text-xs font-medium text-foreground sm:text-sm">
+          <span
+            className={cn(
+              "flex size-6 shrink-0 items-center justify-center rounded-full",
+              healthy
+                ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400"
+                : "bg-amber-500/12 text-amber-700 dark:text-amber-400",
+            )}
+          >
+            {healthy ? <ShieldCheck className="size-3.5" /> : <Info className="size-3.5" />}
+          </span>
           <span>{bannerText}</span>
           <Badge variant="secondary" className="hidden font-mono text-[10px] sm:inline-flex">
             {selectionLabel}
@@ -197,7 +297,7 @@ export function StatsPanel({
 
         <div className="flex flex-wrap items-center gap-1.5">
           {lastUpdated && (
-            <span className="mr-1 hidden font-mono text-[11px] opacity-70 md:inline">
+            <span className="mr-1 hidden font-mono text-[11px] text-muted-foreground md:inline">
               updated {lastUpdated}
             </span>
           )}
@@ -231,11 +331,11 @@ export function StatsPanel({
       </div>
 
       {/* Primary KPI Cards */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
         <KpiCard
           label="Total Requests"
           value={total.toLocaleString()}
-          sub={`${sc.s2} OK · ${sc.s4} warn · ${sc.s5} err`}
+          sub={`${sc.s2} OK · ${sc.s4} 4xx · ${sc.s5} 5xx`}
           icon={Activity}
           tip="Total HTTP requests recorded in the selected log window across the selected service(s)."
         />
@@ -248,12 +348,12 @@ export function StatsPanel({
           tip="Percentage of requests that completed without a server error (5xx). 99%+ is considered healthy."
         />
         <KpiCard
-          label="Server Errors"
+          label="Needs Review"
           value={sc.s5}
-          sub={sc.s5 === 0 ? "No crashes detected" : `${data?.err_5xx_rate ?? 0}% failed (click to view)`}
-          icon={AlertTriangle}
+          sub={sc.s5 === 0 ? "0 server errors" : `${data?.err_5xx_rate ?? 0}% (click to inspect)`}
+          icon={Info}
           tone={errTone}
-          tip="5xx errors indicate something failed on the backend. Click this card to filter the logs to server errors."
+          tip="5xx responses that had an unexpected server error. Click this card to filter the logs to them."
           onClick={sc.s5 > 0 && onFilterLevel ? () => onFilterLevel("err") : undefined}
         />
         <KpiCard
@@ -273,60 +373,35 @@ export function StatsPanel({
           tip="95% of all requests finished faster than this time — the best measure of worst-case user experience."
         />
         <KpiCard
-          label="Traffic & Health"
+          label="Containers"
           value={`${containers.running}/${containers.total}`}
-          sub={`peak ${data?.peak_rpm ?? 0} req/min · avg ${data?.rpm ?? 0}`}
+          sub={`peak ${data?.peak_rpm ?? 0} req/min`}
           icon={Server}
           tone={ctrTone}
           tip="How many backend containers are currently running, plus peak requests per minute handled."
         />
       </div>
 
-      {/* Sparkline + Status/Service Breakdown */}
-      <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-[1.3fr_1fr]">
-        <Card className="gap-2 py-3 shadow-none">
+      {/* Traffic Chart (with X-axis times & Y-axis counts) + Service Breakdown */}
+      <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-[1.35fr_1fr]">
+        <Card className="gap-2.5 py-3 shadow-xs">
           <CardHeader className="flex-row items-center justify-between space-y-0 px-3.5 py-0">
             <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               Traffic Over Time
-              <InfoTip text="Each bar shows request volume in a time slice. Red bars indicate server errors (5xx) occurred during that slice." />
+              <InfoTip text="Each bar shows request volume in a time slice. Hover any bar to see the exact time and request count." />
             </CardTitle>
-            {buckets.length > 0 && (
+            {data?.span_minutes > 0 && (
               <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                {buckets[0].label} → {buckets[buckets.length - 1].label} · peak {maxBucket}
+                ~{data.span_minutes}m span
               </span>
             )}
           </CardHeader>
           <CardContent className="px-3.5">
-            {buckets.length > 0 ? (
-              <svg className="block h-[90px] w-full" viewBox="0 0 600 90" preserveAspectRatio="none">
-                {buckets.map((b, i) => {
-                  const bw = 596 / buckets.length;
-                  const bh = Math.max(b.count ? 3 : 0, (b.count / maxBucket) * 80);
-                  return (
-                    <rect
-                      key={`${b.label}-${i}`}
-                      x={2 + i * bw}
-                      y={86 - bh}
-                      width={Math.max(2, bw - 2.5)}
-                      height={bh}
-                      rx={2}
-                      className={b.err > 0 ? "fill-destructive" : "fill-primary"}
-                      opacity={b.count ? 0.85 : 0.12}
-                    >
-                      <title>{`${b.label}: ${b.count} requests (${b.err} server errors)`}</title>
-                    </rect>
-                  );
-                })}
-              </svg>
-            ) : (
-              <div className="flex h-[90px] items-center justify-center text-xs text-muted-foreground">
-                No request traffic in this window yet
-              </div>
-            )}
+            <TrafficChart buckets={buckets} />
           </CardContent>
         </Card>
 
-        <Card className="gap-2 py-3 shadow-none">
+        <Card className="gap-2.5 py-3 shadow-xs">
           <CardHeader className="flex-row items-center justify-between space-y-0 px-3.5 py-0">
             <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               Responses &amp; Services
@@ -337,14 +412,14 @@ export function StatsPanel({
           <CardContent className="flex flex-col gap-2.5 px-3.5">
             <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-muted">
               <div className="bg-emerald-500 transition-all" style={{ width: `${(sc.s2 / safeTotal) * 100}%` }} />
-              <div className="bg-amber-500 transition-all" style={{ width: `${(sc.s4 / safeTotal) * 100}%` }} />
-              <div className="bg-destructive transition-all" style={{ width: `${(sc.s5 / safeTotal) * 100}%` }} />
+              <div className="bg-blue-400 transition-all" style={{ width: `${(sc.s4 / safeTotal) * 100}%` }} />
+              <div className="bg-amber-500 transition-all" style={{ width: `${(sc.s5 / safeTotal) * 100}%` }} />
             </div>
             <div className="flex flex-wrap gap-1.5 font-mono text-[11px] tabular-nums">
               <button
                 type="button"
                 onClick={() => onFilterLevel?.("ok")}
-                className="rounded-md border px-2 py-0.5 text-emerald-700 transition-colors hover:bg-emerald-500/10 dark:text-emerald-300"
+                className="rounded-md border bg-background px-2 py-0.5 text-emerald-700 transition-colors hover:bg-emerald-500/10 dark:text-emerald-300"
                 title="Filter logs to successful 2xx responses"
               >
                 ● OK (2xx): {sc.s2}
@@ -352,18 +427,18 @@ export function StatsPanel({
               <button
                 type="button"
                 onClick={() => onFilterLevel?.("warn")}
-                className="rounded-md border px-2 py-0.5 text-amber-700 transition-colors hover:bg-amber-500/10 dark:text-amber-300"
-                title="Filter logs to client warnings / validation (4xx)"
+                className="rounded-md border bg-background px-2 py-0.5 text-blue-700 transition-colors hover:bg-blue-500/10 dark:text-blue-300"
+                title="Filter logs to client validation / auth responses (4xx)"
               >
                 ● Client (4xx): {sc.s4}
               </button>
               <button
                 type="button"
                 onClick={() => onFilterLevel?.("err")}
-                className="rounded-md border px-2 py-0.5 text-destructive transition-colors hover:bg-destructive/10"
-                title="Filter logs to server errors (5xx)"
+                className="rounded-md border bg-background px-2 py-0.5 text-amber-700 transition-colors hover:bg-amber-500/10 dark:text-amber-300"
+                title="Filter logs to server responses needing review (5xx)"
               >
-                ● Server (5xx): {sc.s5}
+                ● Review (5xx): {sc.s5}
               </button>
             </div>
             <div className="flex flex-col gap-1">
@@ -399,7 +474,7 @@ export function StatsPanel({
 
       {/* Clickable Top & Slowest Endpoints */}
       <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-        <Card className="gap-1.5 py-3 shadow-none">
+        <Card className="gap-1.5 py-3 shadow-xs">
           <CardHeader className="flex-row items-center justify-between space-y-0 px-3.5 py-0">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Most Used Endpoints
@@ -428,11 +503,11 @@ export function StatsPanel({
                       <td className="py-1.5 pl-2.5 text-right whitespace-nowrap text-muted-foreground">{fmtMs(e.avg_ms)}</td>
                       <td className="py-1.5 pr-1 pl-2.5 text-right whitespace-nowrap">
                         {e.s5 > 0 ? (
-                          <span className="text-destructive">{e.s5} err</span>
+                          <span className="text-amber-700 dark:text-amber-400">{e.s5} review</span>
                         ) : e.s4 > 0 ? (
-                          <span className="text-amber-600 dark:text-amber-400">{e.s4}×4xx</span>
+                          <span className="text-blue-700 dark:text-blue-400">{e.s4}×4xx</span>
                         ) : (
-                          <span className="text-emerald-600/80 dark:text-emerald-400/80">ok</span>
+                          <span className="text-emerald-700/80 dark:text-emerald-400/80">ok</span>
                         )}
                       </td>
                     </tr>
@@ -447,7 +522,7 @@ export function StatsPanel({
           </CardContent>
         </Card>
 
-        <Card className="gap-1.5 py-3 shadow-none">
+        <Card className="gap-1.5 py-3 shadow-xs">
           <CardHeader className="flex-row items-center justify-between space-y-0 px-3.5 py-0">
             <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               Slowest Endpoints
@@ -477,10 +552,8 @@ export function StatsPanel({
                         className={cn(
                           "py-1.5 pl-2 text-right whitespace-nowrap font-medium",
                           e.p95_ms >= 800
-                            ? "text-destructive"
-                            : e.p95_ms >= 300
-                              ? "text-amber-600 dark:text-amber-400"
-                              : "text-foreground",
+                            ? "text-amber-700 dark:text-amber-400"
+                            : "text-foreground",
                         )}
                       >
                         {fmtMs(e.p95_ms)}

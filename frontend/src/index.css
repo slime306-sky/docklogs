@@ -10,44 +10,44 @@
  * Never hardcode colours in components: use bg-background, bg-card, text-muted-foreground, border-border, etc.
  */
 :root {
-  --radius: 0.5rem;
+  --radius: 0.625rem;
 
-  --background: #f4f4f5;
-  --foreground: #09090b;
+  --background: #f8fafc;
+  --foreground: #0f172a;
   --card: #ffffff;
-  --card-foreground: #09090b;
+  --card-foreground: #0f172a;
   --popover: #ffffff;
-  --popover-foreground: #09090b;
-  --primary: #09090b;
+  --popover-foreground: #0f172a;
+  --primary: #2563eb;
   --primary-foreground: #ffffff;
-  --secondary: #efeff1;
-  --secondary-foreground: #09090b;
-  --muted: #efeff1;
-  --muted-foreground: #63636b;
-  --accent: #e6e6ea;
-  --accent-foreground: #09090b;
-  --destructive: #dc2626;
-  --border: rgba(0, 0, 0, 0.09);
-  --input: rgba(0, 0, 0, 0.14);
-  --ring: #09090b;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --accent: #e2e8f0;
+  --accent-foreground: #0f172a;
+  --destructive: #d97706;
+  --border: rgba(15, 23, 42, 0.09);
+  --input: rgba(15, 23, 42, 0.14);
+  --ring: #2563eb;
 
-  --success: #15803d;
+  --success: #059669;
   --warning: #b45309;
 
   --sidebar: #ffffff;
-  --sidebar-foreground: #48484f;
-  --sidebar-primary: #09090b;
+  --sidebar-foreground: #334155;
+  --sidebar-primary: #2563eb;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #efeff1;
-  --sidebar-accent-foreground: #09090b;
-  --sidebar-border: rgba(0, 0, 0, 0.09);
-  --sidebar-ring: #09090b;
+  --sidebar-accent: #f1f5f9;
+  --sidebar-accent-foreground: #0f172a;
+  --sidebar-border: rgba(15, 23, 42, 0.08);
+  --sidebar-ring: #2563eb;
 
-  --chart-1: #09090b;
-  --chart-2: #48484f;
-  --chart-3: #63636b;
-  --chart-4: #8e8e98;
-  --chart-5: #b4b4bc;
+  --chart-1: #2563eb;
+  --chart-2: #059669;
+  --chart-3: #d97706;
+  --chart-4: #64748b;
+  --chart-5: #94a3b8;
 }
 
 .dark {
