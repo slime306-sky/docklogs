@@ -5,7 +5,7 @@ import { getConfig, getLogs, getServiceFile, getServiceFiles, getStats, triggerD
 export const docklogsKeys = {
   config: ["docklogs", "config"],
   logs: (services, tail) => ["docklogs", "logs", services, tail],
-  stats: (services, tail) => ["docklogs", "stats", services, tail],
+  stats: (services, range, tail) => ["docklogs", "stats", services, range, tail],
   files: (service) => ["docklogs", "files", service],
   file: (service, path) => ["docklogs", "file", service, path],
 };
@@ -31,10 +31,10 @@ export const useLogsQuery = ({ services, tail, live, enabled }) =>
     },
   });
 
-export const useStatsQuery = ({ services, tail, live, enabled }) =>
+export const useStatsQuery = ({ services, range, tail, live, enabled }) =>
   useQuery({
-    queryKey: docklogsKeys.stats(services, tail),
-    queryFn: () => getStats({ services, tail }),
+    queryKey: docklogsKeys.stats(services, range, tail),
+    queryFn: () => getStats({ services, range, tail }),
     enabled,
     placeholderData: keepPreviousData,
     refetchInterval: () => (!live || document.hidden ? false : 5000),

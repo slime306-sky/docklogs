@@ -57,6 +57,7 @@ export function DocklogsPage() {
   const [filesOpen, setFilesOpen] = useState(false);
   const [deployConfirmOpen, setDeployConfirmOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(() => localStorage.getItem("logs_stats_open") !== "false");
+  const [statsRange, setStatsRange] = useState(() => localStorage.getItem("logs_stats_range") || "1h");
   const [statsTail, setStatsTail] = useState(() => Number(localStorage.getItem("logs_stats_tail") || 2000));
 
   const searchRef = useRef(null);
@@ -76,6 +77,7 @@ export function DocklogsPage() {
 
   const statsQuery = useStatsQuery({
     services: servicesParam,
+    range: statsRange,
     tail: statsTail,
     live,
     enabled: services.length > 0 && statsOpen,
@@ -96,10 +98,11 @@ export function DocklogsPage() {
 
   useEffect(() => {
     localStorage.setItem("logs_stats_open", String(statsOpen));
+    localStorage.setItem("logs_stats_range", statsRange);
     localStorage.setItem("logs_stats_tail", String(statsTail));
     localStorage.setItem("logs_wrap", String(wrap));
     localStorage.setItem("logs_timing", String(showTiming));
-  }, [statsOpen, statsTail, wrap, showTiming]);
+  }, [statsOpen, statsRange, statsTail, wrap, showTiming]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -345,6 +348,8 @@ export function DocklogsPage() {
               data={statsQuery.data}
               isLoading={statsQuery.isLoading}
               isFetching={statsQuery.isFetching}
+              range={statsRange}
+              onRangeChange={setStatsRange}
               tail={statsTail}
               onTailChange={setStatsTail}
               onRefresh={() => statsQuery.refetch()}

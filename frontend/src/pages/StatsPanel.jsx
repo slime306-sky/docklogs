@@ -202,10 +202,21 @@ function TrafficChart({ buckets }) {
   );
 }
 
+const RANGE_OPTIONS = [
+  { value: "15m", label: "Last 15m" },
+  { value: "1h", label: "Last 1h" },
+  { value: "6h", label: "Last 6h" },
+  { value: "24h", label: "Last 24h" },
+  { value: "7d", label: "Last 7d" },
+  { value: "all", label: "All logs" },
+];
+
 export function StatsPanel({
   data,
   isLoading,
   isFetching,
+  range = "1h",
+  onRangeChange,
   tail,
   onTailChange,
   onRefresh,
@@ -258,7 +269,7 @@ export function StatsPanel({
     const lines = [
       `System Status Report (${selectionLabel})`,
       `Health: ${healthy ? "HEALTHY" : "NEEDS REVIEW"}`,
-      `Window: last ${tail} logs (~${data?.span_minutes ?? 0}m)`,
+      `Window: ${range === "all" ? `last ${tail} logs` : `last ${range}`} (~${data?.span_minutes ?? 0}m)`,
       `Total Requests: ${total.toLocaleString()} (${sc.s2} OK, ${sc.s4} client 4xx, ${sc.s5} server 5xx)`,
       `Success Rate: ${data?.success_rate ?? 100}% (non-5xx) | 2xx Rate: ${data?.ok_2xx_rate ?? 100}%`,
       `Latency: avg ${fmtMs(lat.avg)} | p50 ${fmtMs(lat.p50)} | p95 ${fmtMs(lat.p95)} | p99 ${fmtMs(lat.p99)}`,
@@ -301,16 +312,30 @@ export function StatsPanel({
               updated {lastUpdated}
             </span>
           )}
-          <Select value={String(tail)} onValueChange={(v) => onTailChange(Number(v))}>
+          <Select value={range} onValueChange={onRangeChange}>
             <SelectTrigger size="sm" className="h-7 w-[112px] bg-background font-mono text-xs text-foreground">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="500">last 500</SelectItem>
-              <SelectItem value="2000">last 2000</SelectItem>
-              <SelectItem value="5000">last 5000</SelectItem>
+              {RANGE_OPTIONS.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
+          {range === "all" && (
+            <Select value={String(tail)} onValueChange={(v) => onTailChange(Number(v))}>
+              <SelectTrigger size="sm" className="h-7 w-[104px] bg-background font-mono text-xs text-foreground">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="500">last 500</SelectItem>
+                <SelectItem value="2000">last 2000</SelectItem>
+                <SelectItem value="5000">last 5000</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
           <Button variant="outline" size="sm" className="h-7 bg-background text-xs text-foreground" onClick={handleCopyReport}>
             <ClipboardCopy className="size-3.5" />
             <span className="hidden sm:inline">Copy report</span>
@@ -390,11 +415,13 @@ export function StatsPanel({
               Traffic Over Time
               <InfoTip text="Each bar shows request volume in a time slice. Hover any bar to see the exact time and request count." />
             </CardTitle>
-            {data?.span_minutes > 0 && (
-              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                ~{data.span_minutes}m span
-              </span>
-            )}
+            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+              {range === "all"
+                ? data?.span_minutes > 0
+                  ? `~${data.span_minutes}m span`
+                  : ""
+                : `last ${range}`}
+            </span>
           </CardHeader>
           <CardContent className="px-3.5">
             <TrafficChart buckets={buckets} />

@@ -8,9 +8,9 @@ export const getLogs = ({ services, tail }) =>
     skipErrorToast: true,
   });
 
-export const getStats = ({ services, tail }) =>
+export const getStats = ({ services, range, tail }) =>
   axiosClient.get("/api/stats", {
-    params: { services, tail },
+    params: { services, range, tail },
     skipErrorToast: true,
   });
 

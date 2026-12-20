@@ -727,11 +727,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path.endswith("/api/stats"):
             raw_svcs = qs.get("services", qs.get("service", ["all"]))[0]
+            time_range = qs.get("range", ["1h"])[0].strip().lower()
             try:
-                tail = max(100, min(5000, int(qs.get("tail", ["2000"])[0])))
+                tail = max(100, min(10000, int(qs.get("tail", ["2000"])[0])))
             except ValueError:
                 tail = 2000
-            self.send_json(200, compute_stats(allowed_ids, raw_svcs=raw_svcs, tail=tail))
+            self.send_json(200, compute_stats(allowed_ids, raw_svcs=raw_svcs, tail=tail, time_range=time_range))
             return
 
         if parsed.path.endswith("/api/logs"):
@@ -837,8 +838,24 @@ def _stats_summary(values: list[float]) -> dict:
     }
 
 
-def compute_stats(allowed_ids: set[str], raw_svcs: str = "all", tail: int = 2000) -> dict:
+RANGE_SECONDS = {
+    "15m": 15 * 60,
+    "1h": 60 * 60,
+    "6h": 6 * 60 * 60,
+    "24h": 24 * 60 * 60,
+    "7d": 7 * 24 * 60 * 60,
+}
+
+
+def compute_stats(
+    allowed_ids: set[str],
+    raw_svcs: str = "all",
+    tail: int = 2000,
+    time_range: str = "1h",
+) -> dict:
     """Compute executive request, status, latency, RPM, and endpoint stats."""
+    import time as _time
+
     if raw_svcs == "all":
         target_ids = sorted(allowed_ids)
     else:
@@ -846,10 +863,16 @@ def compute_stats(allowed_ids: set[str], raw_svcs: str = "all", tail: int = 2000
     target_set = set(target_ids)
     records: list[dict] = []
 
+    now_ts = _time.time()
+    range_sec = RANGE_SECONDS.get(time_range)
+    since_ts = int(now_ts - range_sec) if range_sec else None
+    effective_tail = 10000 if since_ts is not None else tail
+    since_qs = f"&since={since_ts}" if since_ts is not None else ""
+
     caddy_svcs: set[str] = set()
     if CADDY_CONTAINER:
         try:
-            raw = docker_get(f"/containers/{CADDY_CONTAINER}/logs?stdout=1&stderr=1&tail={tail}")
+            raw = docker_get(f"/containers/{CADDY_CONTAINER}/logs?stdout=1&stderr=1&tail={effective_tail}{since_qs}")
             for line in demux_docker_logs(raw):
                 if not line.startswith("{"):
                     continue
@@ -887,7 +910,9 @@ def compute_stats(allowed_ids: set[str], raw_svcs: str = "all", tail: int = 2000
         if not cname:
             continue
         try:
-            raw = docker_get(f"/containers/{cname}/logs?stdout=1&stderr=1&tail={min(tail, 1000)}&timestamps=1")
+            raw = docker_get(
+                f"/containers/{cname}/logs?stdout=1&stderr=1&tail={min(effective_tail, 3000)}{since_qs}&timestamps=1"
+            )
             for line in demux_docker_logs(raw):
                 ts, _, msg = line.partition(" ")
                 m = REQ_RE.search(msg)
@@ -924,12 +949,38 @@ def compute_stats(allowed_ids: set[str], raw_svcs: str = "all", tail: int = 2000
     peak_rpm = 0
     span_minutes = 0.0
     buckets: list[dict] = []
-    if len(valid_ts) >= 2:
+    if since_ts is not None:
+        t_min, t_max = float(since_ts), now_ts
+        span_sec = max(60.0, t_max - t_min)
+        span_minutes = round(span_sec / 60.0, 1)
+        rpm = round(total / (span_sec / 60.0), 1) if total else 0.0
+        per_min: dict[int, int] = {}
+        for t in valid_ts:
+            k = int(t // 60)
+            per_min[k] = per_min.get(k, 0) + 1
+        peak_rpm = max(per_min.values()) if per_min else 0
+
+        num_buckets = 30
+        b_size = span_sec / num_buckets
+        b_counts = [0] * num_buckets
+        b_errs = [0] * num_buckets
+        for r in records:
+            if r["ts"] < t_min or r["ts"] > t_max:
+                continue
+            idx = min(num_buckets - 1, max(0, int((r["ts"] - t_min) / b_size)))
+            b_counts[idx] += 1
+            if r["status"] >= 500:
+                b_errs[idx] += 1
+        label_fmt = "%d %b %H:%M" if range_sec and range_sec > 86400 else "%H:%M"
+        for i in range(num_buckets):
+            bt = datetime.fromtimestamp(t_min + i * b_size).strftime(label_fmt)
+            buckets.append({"label": bt, "count": b_counts[i], "err": b_errs[i]})
+    elif len(valid_ts) >= 2:
         t_min, t_max = valid_ts[0], valid_ts[-1]
         span_sec = max(1.0, t_max - t_min)
         span_minutes = round(span_sec / 60.0, 1)
         rpm = round(total / (span_sec / 60.0), 1)
-        per_min: dict[int, int] = {}
+        per_min = {}
         for t in valid_ts:
             k = int(t // 60)
             per_min[k] = per_min.get(k, 0) + 1
@@ -1027,6 +1078,7 @@ def compute_stats(allowed_ids: set[str], raw_svcs: str = "all", tail: int = 2000
     running_cnt = sum(1 for v in status_map.values() if v.get("state") == "running")
 
     return {
+        "range": time_range if range_sec else "all",
         "window_tail": tail,
         "span_minutes": span_minutes,
         "total": total,
