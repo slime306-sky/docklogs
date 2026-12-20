@@ -39,6 +39,7 @@ def load_services() -> list[dict]:
 
 
 SERVICE_LIST = load_services()
+SERVICE_MAP = {s["id"]: s for s in SERVICE_LIST}
 SERVICES = {s["id"]: s["container"] for s in SERVICE_LIST}
 SERVICE_FILTERS = {s["id"]: re.compile(s["filter"], re.I) for s in SERVICE_LIST if s.get("filter")}
 REPO_DIRS = {s["id"]: s["dir"] for s in SERVICE_LIST if s.get("dir")}
@@ -111,7 +112,12 @@ def run_deploy(svc: str):
             return
 
         deploy_state = {"running": True, "service": svc, "status": f"building {svc}...", "output": p2.stdout.strip()}
-        project_name = os.environ.get("COMPOSE_PROJECT_NAME", os.path.basename(os.path.abspath(WORKSPACE)))
+        svc_cfg = SERVICE_MAP.get(svc, {})
+        project_name = svc_cfg.get("compose_project") or os.environ.get(
+            "COMPOSE_PROJECT_NAME", os.path.basename(os.path.abspath(WORKSPACE))
+        )
+        compose_file = svc_cfg.get("compose_file") or os.path.join(WORKSPACE, "docker-compose.yml")
+        compose_service = svc_cfg.get("compose_service") or cname
         p3 = subprocess.run(
             [
                 "docker",
@@ -119,11 +125,11 @@ def run_deploy(svc: str):
                 "-p",
                 project_name,
                 "-f",
-                os.path.join(WORKSPACE, "docker-compose.yml"),
+                compose_file,
                 "up",
                 "-d",
                 "--build",
-                cname,
+                compose_service,
             ],
             capture_output=True,
             text=True,
