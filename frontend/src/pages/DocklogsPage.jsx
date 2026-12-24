@@ -274,6 +274,12 @@ export function DocklogsPage() {
                 <a href="/portal">Portal</a>
               </Button>
               <Button variant="ghost" size="sm" className="h-8" asChild>
+                <a href="/admin/monitor/minecraft/">Minecraft</a>
+              </Button>
+              <Button variant="ghost" size="sm" className="h-8" asChild>
+                <a href="/admin/monitor/">Monitor</a>
+              </Button>
+              <Button variant="ghost" size="sm" className="h-8" asChild>
                 <a href="/admin/db/">DB</a>
               </Button>
               <Button variant="ghost" size="sm" className="h-8" asChild>

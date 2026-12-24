@@ -9,7 +9,7 @@ import threading
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 WORKSPACE = os.environ.get("WORKSPACE", "/workspace")
 CADDY_CONTAINER = os.environ.get("CADDY_CONTAINER", "").strip()
@@ -280,11 +280,41 @@ def get_caddy_timings(tail: int = 500) -> list[dict]:
     return timings
 
 
-def get_status() -> dict:
+def get_dynamic_mc_services() -> list[dict]:
+    """Discover Docker containers labeled lets.minecraft=true so new MC servers appear in Docklogs."""
+    try:
+        flt = quote(json.dumps({"label": ["lets.minecraft=true"]}))
+        data = json.loads(docker_get(f"/containers/json?all=1&filters={flt}").decode("utf-8", errors="replace"))
+    except Exception:
+        return []
+    found = []
+    for c in data:
+        names = c.get("Names") or []
+        if not names:
+            continue
+        cname = names[0].lstrip("/")
+        found.append({"id": cname, "container": cname, "perm_id": "minecraft"})
+    found.sort(key=lambda x: x["id"])
+    return found
+
+
+def get_effective_service_list() -> list[dict]:
+    seen = {s["id"] for s in SERVICE_LIST}
+    out = list(SERVICE_LIST)
+    for mc in get_dynamic_mc_services():
+        if mc["id"] not in seen:
+            out.append(mc)
+            seen.add(mc["id"])
+    return out
+
+
+def get_status(service_list: list[dict] | None = None) -> dict:
+    svc_list = service_list if service_list is not None else get_effective_service_list()
+    svc_map = {s["id"]: s["container"] for s in svc_list}
     try:
         data = json.loads(docker_get("/containers/json?all=1").decode("utf-8", errors="replace"))
     except Exception:
-        return {k: {"state": "unknown", "status": "error"} for k in SERVICES}
+        return {k: {"state": "unknown", "status": "error"} for k in svc_map}
 
     by_name = {}
     for c in data:
@@ -293,19 +323,22 @@ def get_status() -> dict:
                 "state": c.get("State", "unknown"),
                 "status": c.get("Status", ""),
             }
-    return {k: by_name.get(v, {"state": "missing", "status": "not found"}) for k, v in SERVICES.items()}
+    return {k: by_name.get(v, {"state": "missing", "status": "not found"}) for k, v in svc_map.items()}
 
 
 def get_logs(service: str, tail: int = 200) -> list[dict]:
+    svc_list = get_effective_service_list()
     if service == "all":
-        service_ids = [s["id"] for s in SERVICE_LIST if not s.get("filter")]
+        service_ids = [s["id"] for s in svc_list if not s.get("filter")]
     else:
         service_ids = [service]
-    return get_logs_multi(service_ids, tail)
+    return get_logs_multi(service_ids, tail, svc_list)
 
 
-def get_logs_multi(service_ids: list[str], tail: int = 200) -> list[dict]:
-    targets = [(sid, SERVICES[sid]) for sid in service_ids if sid in SERVICES]
+def get_logs_multi(service_ids: list[str], tail: int = 200, service_list: list[dict] | None = None) -> list[dict]:
+    svc_list = service_list if service_list is not None else get_effective_service_list()
+    svc_map = {s["id"]: s["container"] for s in svc_list}
+    targets = [(sid, svc_map[sid]) for sid in service_ids if sid in svc_map]
     if not targets:
         return []
     timings = get_caddy_timings(tail=max(300, tail * 2))
@@ -355,14 +388,19 @@ def get_logs_multi(service_ids: list[str], tail: int = 200) -> list[dict]:
 
 
 def _allowed_services(headers) -> tuple[list[dict], bool]:
+    svc_list = get_effective_service_list()
     role = (headers.get("X-Auth-Role") or "").strip().lower()
     raw_perms = headers.get("X-Auth-Permissions") or ""
     if not role and not raw_perms:
-        return SERVICE_LIST, True
+        return svc_list, True
     perms = {p.strip() for p in raw_perms.split(",") if p.strip()}
     if role == "admin" or "logs" in perms:
-        return SERVICE_LIST, role == "admin"
-    allowed = [s for s in SERVICE_LIST if f"logs:{s['id']}" in perms]
+        return svc_list, role == "admin"
+    allowed = [
+        s
+        for s in svc_list
+        if f"logs:{s['id']}" in perms or (s.get("perm_id") and f"logs:{s['perm_id']}" in perms)
+    ]
     return allowed, False
 
 
@@ -478,16 +516,16 @@ class Handler(BaseHTTPRequestHandler):
                 if forbidden:
                     self.send_json(403, {"error": f"not permitted for {','.join(forbidden)}"})
                     return
-                logs = get_logs_multi(req_ids, tail)
+                logs = get_logs_multi(req_ids, tail, allowed_list)
             elif svc != "all":
                 if svc not in allowed_ids:
                     self.send_json(403, {"error": f"not permitted for {svc}"})
                     return
-                logs = get_logs_multi([svc], tail)
+                logs = get_logs_multi([svc], tail, allowed_list)
             else:
                 all_ids = [s["id"] for s in allowed_list if not s.get("filter")]
-                logs = get_logs_multi(all_ids, tail)
-            status = {k: v for k, v in get_status().items() if k in allowed_ids}
+                logs = get_logs_multi(all_ids, tail, allowed_list)
+            status = {k: v for k, v in get_status(allowed_list).items() if k in allowed_ids}
             self.send_json(200, {"status": status, "logs": logs, "deploy": deploy_state if is_admin else {}})
             return
 

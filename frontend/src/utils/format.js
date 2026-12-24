@@ -22,10 +22,14 @@ const SERVICE_COLOR_INDEX = {
   mahabharat: 7,
   gatekeeper: 8,
   caddy: 9,
+  minecraft: 2,
 };
 
 export function getServiceColor(service) {
   const key = (service || "").toLowerCase();
+  if (key.startsWith("mc-")) {
+    return SERVICE_COLORS[2];
+  }
   if (key in SERVICE_COLOR_INDEX) {
     return SERVICE_COLORS[SERVICE_COLOR_INDEX[key]];
   }
